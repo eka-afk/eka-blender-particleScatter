@@ -2,6 +2,7 @@ import math
 
 import bmesh
 import bpy
+from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty
 from bpy.props import IntProperty, PointerProperty, StringProperty
 from bpy.types import Operator, Panel, PropertyGroup
@@ -10,8 +11,9 @@ from bpy.types import Operator, Panel, PropertyGroup
 MODIFIER_NAME = "eka-particleScatter"
 NODE_GROUP_NAME = "eka-particleScatter"
 NODE_GROUP_TAG = "easy_mesh_scatter_node_group"
-NODE_GROUP_VERSION = 2
+NODE_GROUP_VERSION = 3
 DEFAULT_MASK_NAME = "Scatter Mask"
+_reference_counts = None
 
 
 def _active_socket(sockets, *names):
@@ -74,6 +76,8 @@ def _build_node_group(node_group):
 
     _new_interface_socket(node_group, "Geometry", "INPUT", "NodeSocketGeometry")
     _new_interface_socket(node_group, "Geometry", "OUTPUT", "NodeSocketGeometry")
+    _new_interface_socket(node_group, "Target Object", "INPUT", "NodeSocketObject")
+    _new_interface_socket(node_group, "Use Target Object", "INPUT", "NodeSocketBool", default=False)
     _new_interface_socket(node_group, "Instance Object", "INPUT", "NodeSocketObject")
     _new_interface_socket(node_group, "Instance Collection", "INPUT", "NodeSocketCollection")
     _new_interface_socket(node_group, "Use Collection", "INPUT", "NodeSocketBool", default=False)
@@ -186,6 +190,30 @@ def _build_node_group(node_group):
     group_output = _new_node(nodes, "NodeGroupOutput", "Scatter Output", (1180, 120))
     group_output.is_active_output = True
 
+    target_info = _new_node(nodes, "GeometryNodeObjectInfo", "Target Surface", (-1100, 300))
+    if hasattr(target_info, "transform_space"):
+        target_info.transform_space = "RELATIVE"
+    links.new(
+        _active_socket(group_input.outputs, "Target Object"),
+        _active_socket(target_info.inputs, "Object"),
+    )
+    _active_socket(target_info.inputs, "As Instance").default_value = False
+
+    target_switch = _new_node(nodes, "GeometryNodeSwitch", "Choose Target Surface", (-780, 240))
+    target_switch.input_type = "GEOMETRY"
+    links.new(
+        _active_socket(group_input.outputs, "Use Target Object"),
+        _active_socket(target_switch.inputs, "Switch"),
+    )
+    links.new(
+        _active_socket(group_input.outputs, "Geometry"),
+        _active_socket(target_switch.inputs, "False"),
+    )
+    links.new(
+        _active_socket(target_info.outputs, "Geometry"),
+        _active_socket(target_switch.inputs, "True"),
+    )
+
     object_info = _new_node(nodes, "GeometryNodeObjectInfo", "Object Source", (-1100, 520))
     if hasattr(object_info, "transform_space"):
         object_info.transform_space = "ORIGINAL"
@@ -292,7 +320,7 @@ def _build_node_group(node_group):
     distribute = _new_node(nodes, "GeometryNodeDistributePointsOnFaces", "Scatter Points", (180, 120))
     distribute.distribute_method = "POISSON"
     links.new(
-        _active_socket(group_input.outputs, "Geometry"),
+        _active_socket(target_switch.outputs, "Output"),
         _active_socket(distribute.inputs, "Mesh"),
     )
     links.new(
@@ -431,7 +459,7 @@ def _build_node_group(node_group):
         _active_socket(surface_switch.inputs, "Switch"),
     )
     links.new(
-        _active_socket(group_input.outputs, "Geometry"),
+        _active_socket(target_switch.outputs, "Output"),
         _active_socket(surface_switch.inputs, "True"),
     )
 
@@ -524,6 +552,8 @@ def _sync_modifier(target):
     )
 
     values = {
+        "Target Object": settings.target_object,
+        "Use Target Object": settings.target_object is not None,
         "Instance Object": settings.source_object,
         "Instance Collection": settings.source_collection,
         "Use Collection": settings.source_type == "COLLECTION",
@@ -559,16 +589,43 @@ def _settings_changed(settings, _context):
         print(f"eka-particleScatter {settings.sync_error}")
 
 
+def _target_object_changed(settings, context):
+    target = settings.target_object
+    if target is not None and settings.keep_surface:
+        settings.keep_surface = False
+    if target is not None and target.vertex_groups:
+        existing_names = {group.name for group in target.vertex_groups}
+        if settings.mask_name not in existing_names:
+            active_group = target.vertex_groups[target.vertex_groups.active_index]
+            settings.mask_name = active_group.name
+    _settings_changed(settings, context)
+
+
 def _poll_source_object(settings, candidate):
     return candidate != settings.id_data
 
 
+def _poll_target_object(settings, candidate):
+    return candidate.type == "MESH" and candidate != settings.id_data
+
+
 class EASYSCATTER_PG_settings(PropertyGroup):
     sync_error: StringProperty(options={"HIDDEN"})
+    mask_editor_host: PointerProperty(
+        type=bpy.types.Object,
+        options={"HIDDEN"},
+    )
     show_advanced_distribution: BoolProperty(
         name="Advanced Distribution",
         description="Show viewport performance, spacing, and surface placement controls",
         default=False,
+    )
+    target_object: PointerProperty(
+        name="Target Surface",
+        description="Optional mesh that receives the scatter; leave empty to use the object with this modifier",
+        type=bpy.types.Object,
+        poll=_poll_target_object,
+        update=_target_object_changed,
     )
     source_type: EnumProperty(
         name="Source Type",
@@ -716,17 +773,21 @@ class EASYSCATTER_PG_settings(PropertyGroup):
 
 
 def _source_is_valid(target, settings):
+    scatter_surface = settings.target_object or target
     if settings.source_type == "OBJECT":
         if settings.source_object is None:
             return False, "Choose an object to scatter"
-        if settings.source_object == target:
-            return False, "The target mesh cannot scatter itself"
+        if settings.source_object in (target, scatter_surface):
+            return False, "The scatter host and target surface cannot scatter themselves"
         return True, ""
 
     if settings.source_collection is None:
         return False, "Choose a collection to scatter"
-    if settings.source_collection.all_objects.get(target.name) == target:
-        return False, "Move the target mesh outside the source collection"
+    if any(
+        obj in (target, scatter_surface)
+        for obj in settings.source_collection.all_objects
+    ):
+        return False, "Move the scatter host and target surface outside the source collection"
     if len(settings.source_collection.all_objects) == 0:
         return False, "The source collection is empty"
     return True, ""
@@ -741,6 +802,39 @@ def _ensure_mask(target, settings):
         settings.mask_name = vertex_group.name
     target.vertex_groups.active_index = vertex_group.index
     return vertex_group
+
+
+def _scatter_surface(target, settings):
+    return settings.target_object or target
+
+
+def _activate_object(target):
+    if bpy.context.object is not None and bpy.context.object.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    for selected_object in bpy.context.selected_objects:
+        selected_object.select_set(False)
+    target.select_set(True)
+    bpy.context.view_layer.objects.active = target
+
+
+def _prepare_mask_target(host, settings):
+    target = _scatter_surface(host, settings)
+    target_settings = target.easy_mesh_scatter
+    target_settings.mask_name = settings.mask_name
+    target_settings.use_mask = True
+    target_settings.mask_editor_host = host if target != host else None
+    _ensure_mask(target, settings)
+    target_settings.mask_name = settings.mask_name
+    _activate_object(target)
+    return target
+
+
+def _finish_mask_mode(target):
+    host = target.easy_mesh_scatter.mask_editor_host
+    bpy.ops.object.mode_set(mode="OBJECT")
+    if host is not None:
+        target.easy_mesh_scatter.mask_editor_host = None
+        _activate_object(host)
 
 
 def _show_edit_mask_weights(context):
@@ -769,8 +863,13 @@ class EASYSCATTER_OT_add_or_update(Operator):
             self.report({"ERROR"}, message)
             return {"CANCELLED"}
 
+        scatter_surface = _scatter_surface(target, settings)
+        if scatter_surface.type != "MESH":
+            self.report({"ERROR"}, "Choose a mesh target surface")
+            return {"CANCELLED"}
+
         if settings.use_mask:
-            _ensure_mask(target, settings)
+            _ensure_mask(scatter_surface, settings)
 
         modifier = None
         created_modifier = False
@@ -814,6 +913,30 @@ class EASYSCATTER_OT_remove(Operator):
         return {"FINISHED"}
 
 
+class EASYSCATTER_OT_refresh_references(Operator):
+    bl_idname = "easy_scatter.refresh_references"
+    bl_label = "Refresh References"
+    bl_description = "Refresh the live object and collection choices from the current Blender file"
+    bl_options = {"REGISTER"}
+
+    @classmethod
+    def poll(cls, context):
+        return context.object is not None and context.object.type == "MESH"
+
+    def execute(self, context):
+        context.view_layer.update()
+        _refresh_reference_ui(force=True)
+        self.report(
+            {"INFO"},
+            (
+                "References refreshed: "
+                f"{len(bpy.data.objects)} objects, "
+                f"{len(bpy.data.collections)} collections"
+            ),
+        )
+        return {"FINISHED"}
+
+
 class EASYSCATTER_OT_next_seed(Operator):
     bl_idname = "easy_scatter.next_seed"
     bl_label = "New Seed"
@@ -843,14 +966,14 @@ class EASYSCATTER_OT_toggle_mask_paint(Operator):
     def execute(self, context):
         target = context.object
         if target.mode == "WEIGHT_PAINT":
-            bpy.ops.object.mode_set(mode="OBJECT")
+            _finish_mask_mode(target)
             return {"FINISHED"}
 
-        settings = target.easy_mesh_scatter
+        host = target
+        settings = host.easy_mesh_scatter
+        target = _prepare_mask_target(host, settings)
         settings.use_mask = True
         _ensure_mask(target, settings)
-        if target.mode != "OBJECT":
-            bpy.ops.object.mode_set(mode="OBJECT")
         bpy.ops.object.mode_set(mode="WEIGHT_PAINT")
         return {"FINISHED"}
 
@@ -868,14 +991,13 @@ class EASYSCATTER_OT_toggle_mask_edit(Operator):
     def execute(self, context):
         target = context.object
         if target.mode == "EDIT":
-            bpy.ops.object.mode_set(mode="OBJECT")
+            _finish_mask_mode(target)
             return {"FINISHED"}
 
-        settings = target.easy_mesh_scatter
+        host = target
+        settings = host.easy_mesh_scatter
+        target = _prepare_mask_target(host, settings)
         settings.use_mask = True
-        if target.mode != "OBJECT":
-            bpy.ops.object.mode_set(mode="OBJECT")
-        _ensure_mask(target, settings)
         bpy.ops.object.mode_set(mode="EDIT")
         _show_edit_mask_weights(context)
         return {"FINISHED"}
@@ -947,14 +1069,41 @@ class EASYSCATTER_PT_main(Panel):
         target = context.object
         settings = target.easy_mesh_scatter
         modifier = _find_scatter_modifier(target)
+        scatter_surface = _scatter_surface(target, settings)
+
+        target_box = layout.box()
+        target_row = target_box.row(align=True)
+        target_row.label(text="Target Surface", icon="MESH_DATA")
+        target_row.operator("easy_scatter.refresh_references", text="", icon="FILE_REFRESH")
+        target_box.prop_search(
+            settings,
+            "target_object",
+            bpy.data,
+            "objects",
+            text="Target Surface",
+        )
+        if settings.target_object is None:
+            target_box.label(text="Using this object as the scatter surface", icon="INFO")
 
         source_box = layout.box()
         source_box.label(text="Instance Source", icon="OUTLINER_OB_GROUP_INSTANCE")
         source_box.prop(settings, "source_type", expand=True)
         if settings.source_type == "OBJECT":
-            source_box.prop(settings, "source_object")
+            source_box.prop_search(
+                settings,
+                "source_object",
+                bpy.data,
+                "objects",
+                text="Object",
+            )
         else:
-            source_box.prop(settings, "source_collection")
+            source_box.prop_search(
+                settings,
+                "source_collection",
+                bpy.data,
+                "collections",
+                text="Collection",
+            )
 
         amount_box = layout.box()
         amount_box.label(text="Distribution", icon="PARTICLES")
@@ -990,11 +1139,17 @@ class EASYSCATTER_PT_main(Panel):
         mask_box.label(text="Density Mask", icon="WPAINT_HLT")
         mask_box.prop(settings, "use_mask")
         if settings.use_mask:
-            mask_box.prop_search(settings, "mask_name", target, "vertex_groups", text="Vertex Group")
+            mask_box.prop_search(
+                settings,
+                "mask_name",
+                scatter_surface,
+                "vertex_groups",
+                text="Vertex Group",
+            )
             mask_box.prop(settings, "invert_mask")
-            if target.mode == "WEIGHT_PAINT":
+            if scatter_surface.mode == "WEIGHT_PAINT":
                 mask_box.operator("easy_scatter.toggle_mask_paint", text="Finish Painting", icon="CHECKMARK")
-            elif target.mode == "EDIT":
+            elif scatter_surface.mode == "EDIT":
                 mask_box.prop(settings, "mask_edit_weight", slider=True)
                 mask_box.operator(
                     "easy_scatter.assign_mask_weight",
@@ -1008,12 +1163,19 @@ class EASYSCATTER_PT_main(Panel):
                 mask_box.operator("easy_scatter.toggle_mask_edit", text="Finish Editing", icon="CHECKMARK")
             else:
                 modes = mask_box.row(align=True)
-                modes.operator("easy_scatter.toggle_mask_paint", text="Paint Density", icon="BRUSH_DATA")
-                modes.operator("easy_scatter.toggle_mask_edit", text="Edit Weights", icon="EDITMODE_HLT")
+                paint_label = "Paint Target" if settings.target_object else "Paint Density"
+                edit_label = "Edit Target" if settings.target_object else "Edit Weights"
+                modes.operator("easy_scatter.toggle_mask_paint", text=paint_label, icon="BRUSH_DATA")
+                modes.operator("easy_scatter.toggle_mask_edit", text=edit_label, icon="EDITMODE_HLT")
 
         output_box = layout.box()
         output_box.label(text="Output", icon="GEOMETRY_NODES")
         output_box.prop(settings, "keep_surface")
+        if settings.target_object is not None and settings.keep_surface:
+            output_box.label(
+                text="This adds another copy of the referenced target surface",
+                icon="INFO",
+            )
         output_box.prop(settings, "realize_instances")
         if settings.realize_instances:
             warning = output_box.row()
@@ -1052,6 +1214,7 @@ CLASSES = (
     EASYSCATTER_PG_settings,
     EASYSCATTER_OT_add_or_update,
     EASYSCATTER_OT_remove,
+    EASYSCATTER_OT_refresh_references,
     EASYSCATTER_OT_next_seed,
     EASYSCATTER_OT_toggle_mask_paint,
     EASYSCATTER_OT_toggle_mask_edit,
@@ -1060,13 +1223,54 @@ CLASSES = (
 )
 
 
+def _current_reference_counts():
+    return len(bpy.data.objects), len(bpy.data.collections)
+
+
+def _redraw_scatter_ui():
+    for window in bpy.context.window_manager.windows:
+        for area in window.screen.areas:
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
+
+
+def _refresh_reference_ui(force=False):
+    global _reference_counts
+    current = _current_reference_counts()
+    if force or _reference_counts != current:
+        _reference_counts = current
+        _redraw_scatter_ui()
+
+
+@persistent
+def _depsgraph_reference_changed(_scene, _depsgraph):
+    _refresh_reference_ui()
+
+
+@persistent
+def _file_reference_changed(_path):
+    _refresh_reference_ui(force=True)
+
+
 def register():
+    global _reference_counts
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.Object.easy_mesh_scatter = PointerProperty(type=EASYSCATTER_PG_settings)
+    _reference_counts = _current_reference_counts()
+    if _depsgraph_reference_changed not in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.append(_depsgraph_reference_changed)
+    for handler_list in (bpy.app.handlers.load_post, bpy.app.handlers.save_post):
+        if _file_reference_changed not in handler_list:
+            handler_list.append(_file_reference_changed)
 
 
 def unregister():
+    if _depsgraph_reference_changed in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.remove(_depsgraph_reference_changed)
+    for handler_list in (bpy.app.handlers.load_post, bpy.app.handlers.save_post):
+        if _file_reference_changed in handler_list:
+            handler_list.remove(_file_reference_changed)
     del bpy.types.Object.easy_mesh_scatter
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

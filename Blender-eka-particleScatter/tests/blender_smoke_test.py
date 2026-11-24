@@ -64,6 +64,11 @@ def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     addon = load_addon()
     addon.register()
+    assert addon._depsgraph_reference_changed in bpy.app.handlers.depsgraph_update_post
+    assert addon._file_reference_changed in bpy.app.handlers.load_post
+    assert addon._file_reference_changed in bpy.app.handlers.save_post
+
+    initial_object_count = len(bpy.data.objects)
 
     scene_collection = bpy.context.scene.collection
     target = create_mesh_object(
@@ -78,12 +83,15 @@ def main():
         ((0, 1, 2),),
         scene_collection,
     )
+    assert len(bpy.data.objects) == initial_object_count + 2
+    addon._depsgraph_reference_changed(bpy.context.scene, bpy.context.evaluated_depsgraph_get())
 
     target.select_set(True)
     source.select_set(False)
     bpy.context.view_layer.objects.active = target
 
     settings = target.easy_mesh_scatter
+    assert bpy.ops.easy_scatter.refresh_references() == {"FINISHED"}
     settings.source_object = source
     settings.density = 50.0
     settings.seed = 17
@@ -199,6 +207,71 @@ def main():
     settings.surface_offset = 0.0
     settings.keep_surface = True
 
+    referenced_surface = create_mesh_object(
+        "Referenced Scatter Surface",
+        ((-1.0, -1.0, 0.0), (1.0, -1.0, 0.0), (1.0, 1.0, 0.0), (-1.0, 1.0, 0.0)),
+        ((0, 1, 2, 3),),
+        scene_collection,
+    )
+    referenced_surface.location = (5.0, 0.0, 2.0)
+    existing_density_mask = referenced_surface.vertex_groups.new(name="Existing Density Mask")
+    settings.target_object = referenced_surface
+    assert settings.keep_surface is False
+    assert settings.mask_name == existing_density_mask.name
+    settings.use_mask = False
+    assert modifier_input(addon, modifier, "Target Object") == referenced_surface
+    assert modifier_input(addon, modifier, "Use Target Object") is True
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    depsgraph.update()
+    referenced_evaluated = target.evaluated_get(depsgraph)
+    referenced_mesh = referenced_evaluated.to_mesh(
+        preserve_all_data_layers=True,
+        depsgraph=depsgraph,
+    )
+    try:
+        assert len(referenced_mesh.vertices) > 0
+        assert min(vertex.co.x for vertex in referenced_mesh.vertices) > 3.5
+        assert max(vertex.co.x for vertex in referenced_mesh.vertices) < 6.5
+        assert min(vertex.co.z for vertex in referenced_mesh.vertices) > 1.5
+    finally:
+        referenced_evaluated.to_mesh_clear()
+
+    settings.use_mask = True
+    assert bpy.ops.easy_scatter.add_or_update() == {"FINISHED"}
+    assert referenced_surface.vertex_groups.get(settings.mask_name) == existing_density_mask
+    assert bpy.ops.easy_scatter.toggle_mask_paint() == {"FINISHED"}
+    assert referenced_surface.mode == "WEIGHT_PAINT"
+    assert bpy.context.object == referenced_surface
+    assert referenced_surface.easy_mesh_scatter.mask_name == existing_density_mask.name
+    assert bpy.ops.easy_scatter.toggle_mask_paint() == {"FINISHED"}
+    assert referenced_surface.mode == "OBJECT"
+    assert bpy.context.object == target
+    assert bpy.ops.easy_scatter.toggle_mask_edit() == {"FINISHED"}
+    assert referenced_surface.mode == "EDIT"
+    assert bpy.context.object == referenced_surface
+    bpy.ops.mesh.select_all(action="SELECT")
+    assert bpy.ops.easy_scatter.assign_mask_weight(weight=0.25) == {"FINISHED"}
+    assert bpy.ops.easy_scatter.toggle_mask_edit() == {"FINISHED"}
+    assert referenced_surface.mode == "OBJECT"
+    assert bpy.context.object == target
+    assert all(
+        abs(existing_density_mask.weight(index) - 0.25) < 1e-6
+        for index in range(4)
+    )
+    settings.use_mask = False
+
+    settings.source_object = referenced_surface
+    try:
+        bpy.ops.easy_scatter.add_or_update()
+    except RuntimeError as error:
+        assert "target surface cannot scatter themselves" in str(error)
+    else:
+        raise AssertionError("A target surface must not be used as its own source")
+    settings.source_object = source
+    settings.target_object = None
+    settings.use_mask = False
+    settings.keep_surface = True
+
     source_collection = bpy.data.collections.new("Scatter Sources")
     scene_collection.children.link(source_collection)
     second_source = create_mesh_object(
@@ -248,6 +321,9 @@ def main():
 
     addon.unregister()
     assert not hasattr(bpy.types.Object, "easy_mesh_scatter")
+    assert addon._depsgraph_reference_changed not in bpy.app.handlers.depsgraph_update_post
+    assert addon._file_reference_changed not in bpy.app.handlers.load_post
+    assert addon._file_reference_changed not in bpy.app.handlers.save_post
 
     print(
         "EASY_MESH_SCATTER_SMOKE_TEST_PASS "

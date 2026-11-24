@@ -15,6 +15,7 @@ eka-particleScatter is a Blender 4.2+ add-on for scattering an object, or random
 - Independent viewport density percentage for responsive editing
 - Uniform random scale range
 - Independent local X, Y, and Z rotation ranges
+- Explicit target-surface selection or the modifier object's own mesh
 - Automatic alignment to the target surface normals
 - Single-object or random collection instancing
 - Continuous red-to-blue density mask with Weight Paint and Edit Mode controls
@@ -24,18 +25,29 @@ eka-particleScatter is a Blender 4.2+ add-on for scattering an object, or random
 
 ## Install
 
-1. Use `dist/eka-particleScatter-1.2.0.zip`.
+1. Use `dist/eka-particleScatter-1.3.0.zip`.
 2. In Blender, open **Edit > Preferences > Add-ons**.
 3. Open the menu and choose **Install from Disk**, then select the ZIP.
 4. Enable **eka-particleScatter** if Blender does not enable it automatically.
 
 ## Use
 
-1. Select the mesh that should receive the scatter.
+1. Select the mesh object that will own the scatter modifier.
 2. Open the 3D Viewport sidebar with `N`, then choose the **eka-particleScatter** tab.
-3. Pick one source object or a source collection.
-4. Set density, seed, scale, and rotation ranges.
-5. Click **Add Scatter**. Later changes update the modifier immediately.
+3. In **Target Surface**, choose the mesh that should receive the scatter. Leave it empty to use the selected object.
+4. Pick one source object or a source collection.
+5. Set density, seed, scale, and rotation ranges.
+6. Click **Add Scatter**. Later changes update the modifier immediately.
+
+The target object is referenced in the node graph without changing its mesh. If
+the target is different from the modifier object, selecting it automatically
+disables **Keep Surface** to avoid duplicating the visible target. You can
+re-enable it when a second copy is intentional.
+
+The object and collection pickers search Blender's current live data. Objects
+created after opening the panel appear automatically; use the refresh button
+beside **Target Surface** if Blender has not redrawn the picker yet. References
+are also refreshed automatically after loading or saving a Blender file.
 
 Open **Advanced** under Distribution to reduce **Viewport Density** without changing final-render density, enforce a **Minimum Distance** between points, or move instances away from the mesh with **Surface Offset**. The refresh button beside **Seed** generates another deterministic layout.
 
@@ -50,6 +62,11 @@ Enable **Use Density Mask** to multiply the main **Density** value by a vertex w
 For smooth gradients, click **Paint Density** and paint with Blender's Weight Paint brush. Click **Finish Painting** when done.
 
 For precise mesh regions, click **Edit Weights**. Select vertices, edges, or faces in Edit Mode, set **Density Weight**, then click **Assign to Selected**. The **Blue 0**, **Mid 0.5**, and **Red 1** buttons provide quick values. Click **Finish Editing** when done. **Invert** swaps high- and low-density areas.
+
+When a target is selected, the add-on lists its existing vertex groups and uses
+the selected group for the mask. **Paint Target** and **Edit Target** temporarily
+activate the target mesh; finishing returns selection to the object that owns
+the scatter modifier.
 
 ![Density mask editing in Blender](Blender-eka-particleScatter/docs/eka-particleScatter-density-mask.png)
 
