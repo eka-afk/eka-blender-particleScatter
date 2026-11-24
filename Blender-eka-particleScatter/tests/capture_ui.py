@@ -59,6 +59,13 @@ def create_demo_scene():
     settings.mask_name = "Grass Area"
     settings.keep_surface = True
     settings.realize_instances = False
+    if not CAPTURE_EDIT_MASK:
+        settings.show_advanced_distribution = True
+        settings.use_slope_filter = True
+        settings.max_slope = 1.0
+        settings.use_point_limit = True
+        settings.point_limit = 10000
+        settings.preview_mask = True
     bpy.ops.easy_scatter.add_or_update()
 
     mask = target.vertex_groups.get(settings.mask_name)

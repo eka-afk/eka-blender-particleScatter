@@ -11,8 +11,11 @@ from bpy.types import Operator, Panel, PropertyGroup
 MODIFIER_NAME = "eka-particleScatter"
 NODE_GROUP_NAME = "eka-particleScatter"
 NODE_GROUP_TAG = "easy_mesh_scatter_node_group"
-NODE_GROUP_VERSION = 3
+NODE_GROUP_VERSION = 4
 DEFAULT_MASK_NAME = "Scatter Mask"
+PREVIEW_ATTRIBUTE_NAME = "eka-particleScatter-density-preview"
+PREVIEW_MATERIAL_NAME = "eka-particleScatter Density Preview"
+PREVIEW_MATERIAL_TAG = "easy_mesh_scatter_preview_material"
 _reference_counts = None
 
 
@@ -78,6 +81,19 @@ def _build_node_group(node_group):
     _new_interface_socket(node_group, "Geometry", "OUTPUT", "NodeSocketGeometry")
     _new_interface_socket(node_group, "Target Object", "INPUT", "NodeSocketObject")
     _new_interface_socket(node_group, "Use Target Object", "INPUT", "NodeSocketBool", default=False)
+    _new_interface_socket(
+        node_group,
+        "Density Preview Material",
+        "INPUT",
+        "NodeSocketMaterial",
+    )
+    _new_interface_socket(
+        node_group,
+        "Preview Density Mask",
+        "INPUT",
+        "NodeSocketBool",
+        default=False,
+    )
     _new_interface_socket(node_group, "Instance Object", "INPUT", "NodeSocketObject")
     _new_interface_socket(node_group, "Instance Collection", "INPUT", "NodeSocketCollection")
     _new_interface_socket(node_group, "Use Collection", "INPUT", "NodeSocketBool", default=False)
@@ -180,6 +196,41 @@ def _build_node_group(node_group):
         default=DEFAULT_MASK_NAME,
     )
     _new_interface_socket(node_group, "Invert Mask", "INPUT", "NodeSocketBool", default=False)
+    _new_interface_socket(
+        node_group,
+        "Use Slope Filter",
+        "INPUT",
+        "NodeSocketBool",
+        default=False,
+    )
+    _new_interface_socket(
+        node_group,
+        "Maximum Slope",
+        "INPUT",
+        "NodeSocketFloat",
+        default=math.pi / 2.0,
+        minimum=0.0,
+        maximum=math.pi / 2.0,
+        subtype="ANGLE",
+        description="Maximum angle from upward-facing for scattered faces",
+    )
+    _new_interface_socket(
+        node_group,
+        "Use Point Limit",
+        "INPUT",
+        "NodeSocketBool",
+        default=False,
+    )
+    _new_interface_socket(
+        node_group,
+        "Point Limit",
+        "INPUT",
+        "NodeSocketInt",
+        default=100000,
+        minimum=0,
+        maximum=10000000,
+        description="Maximum number of scatter points kept after distribution",
+    )
     _new_interface_socket(node_group, "Keep Surface", "INPUT", "NodeSocketBool", default=True)
     _new_interface_socket(node_group, "Realize Instances", "INPUT", "NodeSocketBool", default=False)
 
@@ -290,6 +341,102 @@ def _build_node_group(node_group):
         _active_socket(mask_switch.inputs, "True"),
     )
 
+    target_normal = _new_node(nodes, "GeometryNodeInputNormal", "Target Normal", (-1100, -760))
+    normal_up_dot = _new_node(nodes, "ShaderNodeVectorMath", "Normal Up Dot", (-840, -760))
+    normal_up_dot.operation = "DOT_PRODUCT"
+    normal_up_dot.inputs[1].default_value = (0.0, 0.0, 1.0)
+    links.new(
+        _active_socket(target_normal.outputs, "Normal"),
+        normal_up_dot.inputs[0],
+    )
+
+    slope_cosine = _new_node(nodes, "ShaderNodeMath", "Slope Cosine", (-840, -620))
+    slope_cosine.operation = "COSINE"
+    links.new(
+        _active_socket(group_input.outputs, "Maximum Slope"),
+        slope_cosine.inputs[0],
+    )
+
+    slope_allowed = _new_node(nodes, "ShaderNodeMath", "Allowed by Slope", (-580, -700))
+    slope_allowed.operation = "GREATER_THAN"
+    links.new(
+        _active_socket(normal_up_dot.outputs, "Value"),
+        slope_allowed.inputs[0],
+    )
+    links.new(
+        _active_socket(slope_cosine.outputs, "Value"),
+        slope_allowed.inputs[1],
+    )
+
+    slope_selection = _new_node(nodes, "GeometryNodeSwitch", "Enable Slope Filter", (-320, -700))
+    slope_selection.input_type = "BOOLEAN"
+    _active_socket(slope_selection.inputs, "False").default_value = True
+    links.new(
+        _active_socket(group_input.outputs, "Use Slope Filter"),
+        _active_socket(slope_selection.inputs, "Switch"),
+    )
+    links.new(
+        _active_socket(slope_allowed.outputs, "Value"),
+        _active_socket(slope_selection.inputs, "True"),
+    )
+
+    preview_attribute = _new_node(
+        nodes,
+        "GeometryNodeStoreNamedAttribute",
+        "Store Density Preview",
+        (-40, -920),
+    )
+    preview_attribute.data_type = "FLOAT"
+    preview_attribute.domain = "POINT"
+    _active_socket(preview_attribute.inputs, "Name").default_value = PREVIEW_ATTRIBUTE_NAME
+    links.new(
+        _active_socket(target_switch.outputs, "Output"),
+        _active_socket(preview_attribute.inputs, "Geometry"),
+    )
+    links.new(
+        _active_socket(mask_switch.outputs, "Output"),
+        _active_socket(preview_attribute.inputs, "Value"),
+    )
+
+    preview_offset = _new_node(nodes, "ShaderNodeVectorMath", "Preview Surface Offset", (200, -920))
+    preview_offset.operation = "SCALE"
+    links.new(
+        _active_socket(target_normal.outputs, "Normal"),
+        preview_offset.inputs[0],
+    )
+    _active_socket(preview_offset.inputs, "Scale").default_value = 0.002
+
+    preview_position = _new_node(nodes, "GeometryNodeSetPosition", "Offset Preview Surface", (420, -920))
+    links.new(
+        _active_socket(preview_attribute.outputs, "Geometry"),
+        _active_socket(preview_position.inputs, "Geometry"),
+    )
+    links.new(
+        _active_socket(preview_offset.outputs, "Vector"),
+        _active_socket(preview_position.inputs, "Offset"),
+    )
+
+    preview_material = _new_node(nodes, "GeometryNodeSetMaterial", "Color Density Preview", (660, -920))
+    links.new(
+        _active_socket(preview_position.outputs, "Geometry"),
+        _active_socket(preview_material.inputs, "Geometry"),
+    )
+    links.new(
+        _active_socket(group_input.outputs, "Density Preview Material"),
+        _active_socket(preview_material.inputs, "Material"),
+    )
+
+    preview_switch = _new_node(nodes, "GeometryNodeSwitch", "Enable Density Preview", (900, -920))
+    preview_switch.input_type = "GEOMETRY"
+    links.new(
+        _active_socket(group_input.outputs, "Preview Density Mask"),
+        _active_socket(preview_switch.inputs, "Switch"),
+    )
+    links.new(
+        _active_socket(preview_material.outputs, "Geometry"),
+        _active_socket(preview_switch.inputs, "True"),
+    )
+
     viewport_density = _new_node(nodes, "ShaderNodeMath", "Viewport Density", (-320, 80))
     viewport_density.operation = "MULTIPLY"
     links.new(
@@ -326,6 +473,10 @@ def _build_node_group(node_group):
     links.new(
         _active_socket(group_input.outputs, "Minimum Distance"),
         _active_socket(distribute.inputs, "Distance Min"),
+    )
+    links.new(
+        _active_socket(slope_selection.outputs, "Output"),
+        _active_socket(distribute.inputs, "Selection"),
     )
     links.new(
         _active_socket(density_switch.outputs, "Output"),
@@ -383,9 +534,56 @@ def _build_node_group(node_group):
         _active_socket(set_position.inputs, "Offset"),
     )
 
-    instance_points = _new_node(nodes, "GeometryNodeInstanceOnPoints", "Instance on Points", (460, 280))
+    point_index = _new_node(nodes, "GeometryNodeInputIndex", "Scatter Point Index", (440, -180))
+    last_point_index = _new_node(nodes, "ShaderNodeMath", "Last Kept Point Index", (440, -340))
+    last_point_index.operation = "SUBTRACT"
+    links.new(
+        _active_socket(group_input.outputs, "Point Limit"),
+        last_point_index.inputs[0],
+    )
+    last_point_index.inputs[1].default_value = 1.0
+
+    point_over_limit = _new_node(nodes, "ShaderNodeMath", "Points Over Limit", (700, -180))
+    point_over_limit.operation = "GREATER_THAN"
+    links.new(
+        _active_socket(point_index.outputs, "Index"),
+        point_over_limit.inputs[0],
+    )
+    links.new(
+        _active_socket(last_point_index.outputs, "Value"),
+        point_over_limit.inputs[1],
+    )
+
+    delete_extra_points = _new_node(nodes, "GeometryNodeDeleteGeometry", "Limit Scatter Points", (700, 0))
+    delete_extra_points.domain = "POINT"
+    delete_extra_points.mode = "ALL"
     links.new(
         _active_socket(set_position.outputs, "Geometry"),
+        _active_socket(delete_extra_points.inputs, "Geometry"),
+    )
+    links.new(
+        _active_socket(point_over_limit.outputs, "Value"),
+        _active_socket(delete_extra_points.inputs, "Selection"),
+    )
+
+    point_limit_switch = _new_node(nodes, "GeometryNodeSwitch", "Enable Point Limit", (920, 40))
+    point_limit_switch.input_type = "GEOMETRY"
+    links.new(
+        _active_socket(group_input.outputs, "Use Point Limit"),
+        _active_socket(point_limit_switch.inputs, "Switch"),
+    )
+    links.new(
+        _active_socket(set_position.outputs, "Geometry"),
+        _active_socket(point_limit_switch.inputs, "False"),
+    )
+    links.new(
+        _active_socket(delete_extra_points.outputs, "Geometry"),
+        _active_socket(point_limit_switch.inputs, "True"),
+    )
+
+    instance_points = _new_node(nodes, "GeometryNodeInstanceOnPoints", "Instance on Points", (460, 280))
+    links.new(
+        _active_socket(point_limit_switch.outputs, "Output"),
         _active_socket(instance_points.inputs, "Points"),
     )
     links.new(
@@ -473,11 +671,54 @@ def _build_node_group(node_group):
         _active_socket(join_geometry.inputs, "Geometry"),
     )
     links.new(
+        _active_socket(preview_switch.outputs, "Output"),
+        _active_socket(join_geometry.inputs, "Geometry"),
+    )
+    links.new(
         _active_socket(join_geometry.outputs, "Geometry"),
         _active_socket(group_output.inputs, "Geometry"),
     )
 
     node_group[NODE_GROUP_TAG] = NODE_GROUP_VERSION
+
+
+def _ensure_preview_material():
+    for material in bpy.data.materials:
+        if material.get(PREVIEW_MATERIAL_TAG) == 1:
+            return material
+
+    material = bpy.data.materials.new(PREVIEW_MATERIAL_NAME)
+    material[PREVIEW_MATERIAL_TAG] = 1
+    material.use_nodes = True
+    material.diffuse_color = (0.0, 0.0, 1.0, 1.0)
+    nodes = material.node_tree.nodes
+    nodes.clear()
+    links = material.node_tree.links
+
+    output = nodes.new("ShaderNodeOutputMaterial")
+    output.location = (420, 0)
+    emission = nodes.new("ShaderNodeEmission")
+    emission.location = (180, 0)
+    emission.inputs["Strength"].default_value = 0.35
+
+    color_ramp = nodes.new("ShaderNodeValToRGB")
+    color_ramp.location = (-80, 0)
+    color_ramp.color_ramp.interpolation = "EASE"
+    color_ramp.color_ramp.elements[0].position = 0.0
+    color_ramp.color_ramp.elements[0].color = (0.0, 0.0, 1.0, 1.0)
+    color_ramp.color_ramp.elements[1].position = 1.0
+    color_ramp.color_ramp.elements[1].color = (1.0, 0.0, 0.0, 1.0)
+    middle = color_ramp.color_ramp.elements.new(0.5)
+    middle.color = (0.0, 1.0, 0.0, 1.0)
+
+    attribute = nodes.new("ShaderNodeAttribute")
+    attribute.location = (-340, 0)
+    attribute.attribute_name = PREVIEW_ATTRIBUTE_NAME
+
+    links.new(attribute.outputs["Fac"], color_ramp.inputs["Fac"])
+    links.new(color_ramp.outputs["Color"], emission.inputs["Color"])
+    links.new(emission.outputs["Emission"], output.inputs["Surface"])
+    return material
 
 
 def _ensure_node_group():
@@ -533,7 +774,30 @@ def _set_modifier_input(modifier, name, value):
         modifier[socket.identifier] = value
 
 
+def _mesh_surface_area(target):
+    if target is None or target.type != "MESH":
+        return 0.0
+    mesh = target.data
+    mesh.calc_loop_triangles()
+    matrix_world = target.matrix_world
+    total = 0.0
+    for triangle in mesh.loop_triangles:
+        a, b, c = (matrix_world @ mesh.vertices[index].co for index in triangle.vertices)
+        total += (b - a).cross(c - a).length * 0.5
+    return total
+
+
+def _update_scatter_estimate(target, settings):
+    surface = settings.target_object or target
+    settings.estimated_surface_area = _mesh_surface_area(surface)
+    settings.estimated_points = int(
+        math.ceil(settings.estimated_surface_area * settings.density)
+    )
+
+
 def _sync_modifier(target):
+    settings = target.easy_mesh_scatter
+    _update_scatter_estimate(target, settings)
     modifier = _find_scatter_modifier(target)
     if modifier is None or modifier.node_group is None:
         return ""
@@ -541,7 +805,6 @@ def _sync_modifier(target):
     if modifier.node_group.get(NODE_GROUP_TAG) != NODE_GROUP_VERSION:
         return "Click Upgrade Scatter to update this setup"
 
-    settings = target.easy_mesh_scatter
     rotation_min = tuple(
         min(minimum, maximum)
         for minimum, maximum in zip(settings.rotation_min, settings.rotation_max)
@@ -554,6 +817,12 @@ def _sync_modifier(target):
     values = {
         "Target Object": settings.target_object,
         "Use Target Object": settings.target_object is not None,
+        "Density Preview Material": (
+            _ensure_preview_material()
+            if settings.preview_mask and settings.use_mask
+            else None
+        ),
+        "Preview Density Mask": settings.preview_mask and settings.use_mask,
         "Instance Object": settings.source_object,
         "Instance Collection": settings.source_collection,
         "Use Collection": settings.source_type == "COLLECTION",
@@ -569,6 +838,10 @@ def _sync_modifier(target):
         "Use Mask": settings.use_mask,
         "Mask Name": settings.mask_name,
         "Invert Mask": settings.invert_mask,
+        "Use Slope Filter": settings.use_slope_filter,
+        "Maximum Slope": settings.max_slope,
+        "Use Point Limit": settings.use_point_limit,
+        "Point Limit": settings.point_limit,
         "Keep Surface": settings.keep_surface,
         "Realize Instances": settings.realize_instances,
     }
@@ -611,6 +884,8 @@ def _poll_target_object(settings, candidate):
 
 class EASYSCATTER_PG_settings(PropertyGroup):
     sync_error: StringProperty(options={"HIDDEN"})
+    estimated_points: IntProperty(options={"HIDDEN"})
+    estimated_surface_area: FloatProperty(options={"HIDDEN"})
     mask_editor_host: PointerProperty(
         type=bpy.types.Object,
         options={"HIDDEN"},
@@ -655,6 +930,36 @@ class EASYSCATTER_PG_settings(PropertyGroup):
         default=10.0,
         min=0.0,
         soft_max=10000.0,
+        update=_settings_changed,
+    )
+    use_slope_filter: BoolProperty(
+        name="Limit by Slope",
+        description="Scatter only on faces whose normal is within the maximum angle from upward",
+        default=False,
+        update=_settings_changed,
+    )
+    max_slope: FloatProperty(
+        name="Maximum Slope",
+        description="Steepest upward-facing surface angle allowed when slope limiting is enabled",
+        default=math.pi / 2.0,
+        min=0.0,
+        max=math.pi / 2.0,
+        subtype="ANGLE",
+        unit="ROTATION",
+        update=_settings_changed,
+    )
+    use_point_limit: BoolProperty(
+        name="Limit Point Count",
+        description="Keep at most this many scattered points to prevent an accidental memory spike",
+        default=False,
+        update=_settings_changed,
+    )
+    point_limit: IntProperty(
+        name="Maximum Points",
+        description="Hard upper limit applied to distributed points",
+        default=100000,
+        min=0,
+        max=10000000,
         update=_settings_changed,
     )
     viewport_percentage: FloatProperty(
@@ -735,6 +1040,12 @@ class EASYSCATTER_PG_settings(PropertyGroup):
     use_mask: BoolProperty(
         name="Use Density Mask",
         description="Multiply point density by vertex weights: blue is 0 and red is 1",
+        default=False,
+        update=_settings_changed,
+    )
+    preview_mask: BoolProperty(
+        name="Preview Density Mask",
+        description="Overlay a blue-green-red density visualization on the selected target",
         default=False,
         update=_settings_changed,
     )
@@ -925,6 +1236,7 @@ class EASYSCATTER_OT_refresh_references(Operator):
 
     def execute(self, context):
         context.view_layer.update()
+        _update_scatter_estimate(context.object, context.object.easy_mesh_scatter)
         _refresh_reference_ui(force=True)
         self.report(
             {"INFO"},
@@ -1108,6 +1420,14 @@ class EASYSCATTER_PT_main(Panel):
         amount_box = layout.box()
         amount_box.label(text="Distribution", icon="PARTICLES")
         amount_box.prop(settings, "density")
+        estimate = amount_box.row()
+        estimate.label(
+            text=(
+                f"About {settings.estimated_points:,} points on "
+                f"{settings.estimated_surface_area:.2f} m2 before masks"
+            ),
+            icon="INFO",
+        )
         seed_row = amount_box.row(align=True)
         seed_row.prop(settings, "seed")
         seed_row.operator("easy_scatter.next_seed", text="", icon="FILE_REFRESH")
@@ -1124,6 +1444,26 @@ class EASYSCATTER_PT_main(Panel):
             amount_box.prop(settings, "viewport_percentage")
             amount_box.prop(settings, "minimum_distance")
             amount_box.prop(settings, "surface_offset")
+            amount_box.prop(settings, "use_slope_filter")
+            if settings.use_slope_filter:
+                amount_box.prop(settings, "max_slope")
+            amount_box.prop(settings, "use_point_limit")
+            if settings.use_point_limit:
+                amount_box.prop(settings, "point_limit")
+
+            if settings.estimated_points > settings.point_limit and settings.use_point_limit:
+                estimate_limit = amount_box.row()
+                estimate_limit.label(
+                    text=f"Output limited to {settings.point_limit:,} points",
+                    icon="INFO",
+                )
+            elif settings.estimated_points > 250000:
+                high_density = amount_box.row()
+                high_density.alert = True
+                high_density.label(
+                    text="High instance count: consider enabling a point limit",
+                    icon="ERROR",
+                )
 
         scale_box = layout.box()
         scale_box.label(text="Random Scale", icon="FULLSCREEN_ENTER")
@@ -1147,6 +1487,9 @@ class EASYSCATTER_PT_main(Panel):
                 text="Vertex Group",
             )
             mask_box.prop(settings, "invert_mask")
+            mask_box.prop(settings, "preview_mask")
+            if settings.preview_mask:
+                mask_box.label(text="Blue 0 | Green 0.5 | Red 1", icon="INFO")
             if scatter_surface.mode == "WEIGHT_PAINT":
                 mask_box.operator("easy_scatter.toggle_mask_paint", text="Finish Painting", icon="CHECKMARK")
             elif scatter_surface.mode == "EDIT":

@@ -11,6 +11,9 @@ eka-particleScatter is a Blender 4.2+ add-on for scattering an object, or random
 - Surface density and repeatable random seed
 - One-click generation of a new seed pattern
 - Optional minimum point spacing to reduce clumps and overlap
+- Maximum-slope filtering for upward-facing target faces
+- Optional hard point limit for memory-safe scattering
+- Blue-green-red live density-mask preview
 - Adjustable surface-normal offset to prevent buried instances
 - Independent viewport density percentage for responsive editing
 - Uniform random scale range
@@ -25,7 +28,7 @@ eka-particleScatter is a Blender 4.2+ add-on for scattering an object, or random
 
 ## Install
 
-1. Use `dist/eka-particleScatter-1.3.0.zip`.
+1. Use `dist/eka-particleScatter-1.4.0.zip`.
 2. In Blender, open **Edit > Preferences > Add-ons**.
 3. Open the menu and choose **Install from Disk**, then select the ZIP.
 4. Enable **eka-particleScatter** if Blender does not enable it automatically.
@@ -51,6 +54,12 @@ are also refreshed automatically after loading or saving a Blender file.
 
 Open **Advanced** under Distribution to reduce **Viewport Density** without changing final-render density, enforce a **Minimum Distance** between points, or move instances away from the mesh with **Surface Offset**. The refresh button beside **Seed** generates another deterministic layout.
 
+The same **Advanced** area includes **Limit by Slope**, which keeps only faces
+whose normals are no steeper than the configured upward angle, and **Limit
+Point Count**, which prevents dense settings from producing more than the
+chosen maximum. The estimate above Advanced is an unmasked upper bound based on
+target area and density.
+
 ## Density Mask
 
 Enable **Use Density Mask** to multiply the main **Density** value by a vertex weight at every point on the surface:
@@ -67,6 +76,10 @@ When a target is selected, the add-on lists its existing vertex groups and uses
 the selected group for the mask. **Paint Target** and **Edit Target** temporarily
 activate the target mesh; finishing returns selection to the object that owns
 the scatter modifier.
+
+Enable **Preview Density Mask** to show a non-destructive blue, green, and red
+surface overlay directly on the selected target: blue is no density, green is
+half density, and red is full density.
 
 ![Density mask editing in Blender](Blender-eka-particleScatter/docs/eka-particleScatter-density-mask.png)
 

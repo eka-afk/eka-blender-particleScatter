@@ -129,14 +129,19 @@ def main():
 
     expected_node_types = {
         "GeometryNodeCollectionInfo",
+        "GeometryNodeDeleteGeometry",
         "GeometryNodeDistributePointsOnFaces",
+        "GeometryNodeInputIndex",
         "GeometryNodeInputNamedAttribute",
+        "GeometryNodeInputNormal",
         "GeometryNodeInstanceOnPoints",
         "GeometryNodeIsViewport",
         "GeometryNodeObjectInfo",
         "GeometryNodeRealizeInstances",
         "GeometryNodeRotateInstances",
+        "GeometryNodeSetMaterial",
         "GeometryNodeSetPosition",
+        "GeometryNodeStoreNamedAttribute",
     }
     actual_node_types = {node.bl_idname for node in modifier.node_group.nodes}
     assert expected_node_types <= actual_node_types
@@ -258,6 +263,41 @@ def main():
         abs(existing_density_mask.weight(index) - 0.25) < 1e-6
         for index in range(4)
     )
+
+    settings.use_point_limit = True
+    settings.point_limit = 7
+    settings.preview_mask = True
+    assert settings.estimated_points == 300
+    assert settings.estimated_surface_area == 4.0
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    depsgraph.update()
+    evaluated_with_preview = target.evaluated_get(depsgraph)
+    preview_mesh = evaluated_with_preview.to_mesh(
+        preserve_all_data_layers=True,
+        depsgraph=depsgraph,
+    )
+    try:
+        assert len(preview_mesh.vertices) == 25, len(preview_mesh.vertices)
+        assert addon.PREVIEW_ATTRIBUTE_NAME in preview_mesh.attributes
+        assert addon.PREVIEW_MATERIAL_NAME in preview_mesh.materials
+        assert modifier_input(addon, modifier, "Use Point Limit") is True
+        assert modifier_input(addon, modifier, "Point Limit") == 7
+        assert modifier_input(addon, modifier, "Preview Density Mask") is True
+    finally:
+        evaluated_with_preview.to_mesh_clear()
+
+    settings.preview_mask = False
+    settings.use_point_limit = False
+    settings.use_slope_filter = True
+    settings.max_slope = math.radians(45.0)
+    referenced_surface.rotation_euler.y = math.pi / 2.0
+    depsgraph.update()
+    assert evaluated_vertex_count(target) == 0
+    referenced_surface.rotation_euler.y = 0.0
+    depsgraph.update()
+    assert evaluated_vertex_count(target) > 0
+    settings.use_slope_filter = False
+    settings.max_slope = math.pi / 2.0
     settings.use_mask = False
 
     settings.source_object = referenced_surface
