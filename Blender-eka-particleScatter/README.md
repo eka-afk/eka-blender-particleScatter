@@ -8,6 +8,7 @@ eka-particleScatter is a Blender 4.2+ add-on for scattering an object, or random
 
 ## Features
 
+- Multiple named scatter slots with independent targets and sources
 - Surface density and repeatable random seed
 - One-click generation of a new seed pattern
 - Optional minimum point spacing to reduce clumps and overlap
@@ -28,7 +29,7 @@ eka-particleScatter is a Blender 4.2+ add-on for scattering an object, or random
 
 ## Install
 
-1. Use `dist/eka-particleScatter-1.4.0.zip`.
+1. Use `dist/eka-particleScatter-1.5.0.zip`.
 2. In Blender, open **Edit > Preferences > Add-ons**.
 3. Open the menu and choose **Install from Disk**, then select the ZIP.
 4. Enable **eka-particleScatter** if Blender does not enable it automatically.
@@ -37,10 +38,11 @@ eka-particleScatter is a Blender 4.2+ add-on for scattering an object, or random
 
 1. Select the mesh object that will own the scatter modifier.
 2. Open the 3D Viewport sidebar with `N`, then choose the **eka-particleScatter** tab.
-3. In **Target Surface**, choose the mesh that should receive the scatter. Leave it empty to use the selected object.
-4. Pick one source object or a source collection.
-5. Set density, seed, scale, and rotation ranges.
-6. Click **Add Scatter**. Later changes update the modifier immediately.
+3. Use **Scatter Slots** to create independent scatter setups. Each slot has its own target, source, density, mask, scale, and rotation settings.
+4. In **Target Surface**, choose the mesh that should receive the scatter. Leave it empty to use the selected object.
+5. Pick one source object or a source collection.
+6. Set density, seed, scale, and rotation ranges.
+7. Click **Add Scatter**. Later changes update the selected slot immediately.
 
 The target object is referenced in the node graph without changing its mesh. If
 the target is different from the modifier object, selecting it automatically

@@ -328,6 +328,23 @@ def main():
     assert modifier_input(addon, modifier, "Use Collection") is True
     assert modifier_input(addon, modifier, "Instance Collection") == source_collection
 
+    assert bpy.ops.easy_scatter.add_slot() == {"FINISHED"}
+    assert len(target.easy_mesh_scatter_slots) == 1
+    slot = addon._active_slot_settings(target)
+    slot.name = "Secondary Scatter"
+    slot.source_type = "OBJECT"
+    slot.source_object = source
+    slot.density = 25.0
+    assert bpy.ops.easy_scatter.add_or_update() == {"FINISHED"}
+    assert len([item for item in target.modifiers if addon._is_scatter_node_group(item.node_group)]) == 2
+    slot_modifier = addon._find_scatter_modifier(target, slot)
+    assert slot_modifier is not None
+    assert modifier_input(addon, slot_modifier, "Density") == 25.0
+    assert modifier_input(addon, slot_modifier, "Instance Object") == source
+    assert bpy.ops.easy_scatter.remove_slot() == {"FINISHED"}
+    assert len(target.easy_mesh_scatter_slots) == 0
+    assert len([item for item in target.modifiers if addon._is_scatter_node_group(item.node_group)]) == 1
+
     assert bpy.ops.easy_scatter.remove() == {"FINISHED"}
     assert addon._find_scatter_modifier(target) is None
 
