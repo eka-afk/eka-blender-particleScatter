@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "eka_particle_scatter"
-version = "1.5.2"
+version = "1.5.7"
 name = "eka-particleScatter"
 tagline = "Scatter with target masks, slope filters, and safety limits"
 maintainer = "AIOps"

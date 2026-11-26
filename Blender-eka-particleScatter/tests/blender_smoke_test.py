@@ -235,13 +235,27 @@ def main():
     settings.density = 51.0
     assert "Upgrade Scatter" in settings.sync_error
 
+    first_slot = addon._ensure_first_slot(target)
+    assert first_slot.name == "Scatter Slot 1"
+    assert (
+        addon._find_scatter_modifier(target, first_slot) == legacy_modifier
+    ), (
+        first_slot.slot_id,
+        legacy_modifier.get("easy_mesh_scatter_slot"),
+        first_slot.modifier_name,
+        legacy_modifier.name,
+    )
+    assert len(target.easy_mesh_scatter_slots) == 1
+    assert first_slot.source_object == source
+    settings = first_slot
+
     assert bpy.ops.easy_scatter.add_or_update() == {"FINISHED"}
-    modifier = addon._find_scatter_modifier(target)
+    modifier = addon._find_scatter_modifier(target, first_slot)
     assert modifier is not None
     assert modifier == legacy_modifier
     assert modifier.node_group.get(addon.NODE_GROUP_TAG) == addon.NODE_GROUP_VERSION
     assert len([item for item in target.modifiers if addon._is_scatter_node_group(item.node_group)]) == 1
-    assert settings.sync_error == ""
+    assert first_slot.sync_error == ""
     assert modifier.show_viewport and modifier.show_render
     assert modifier.show_in_editmode
     assert modifier_input(addon, modifier, "Instance Object") == source
@@ -457,10 +471,15 @@ def main():
     assert modifier_input(addon, modifier, "Use Collection") is True
     assert modifier_input(addon, modifier, "Instance Collection") == source_collection
 
+    project_objects_before_slot = {obj.name for obj in bpy.data.objects}
     assert bpy.ops.easy_scatter.add_slot() == {"FINISHED"}
+    assert {obj.name for obj in bpy.data.objects} == project_objects_before_slot
     assert len(target.easy_mesh_scatter_slots) == 2
     migrated_slot = target.easy_mesh_scatter_slots[0]
     assert addon._find_scatter_modifier(target, migrated_slot) == modifier
+    active_slot = addon._active_slot_settings(target)
+    active_modifier = addon._find_scatter_modifier(target, active_slot)
+    assert active_modifier is not None
     assert migrated_slot.source_collection == source_collection
     assert addon._find_scatter_modifier(target) is None
     slot = addon._active_slot_settings(target)
@@ -476,14 +495,16 @@ def main():
     assert modifier_input(addon, slot_modifier, "Instance Object") == source
     assert bpy.ops.easy_scatter.remove_slot() == {"FINISHED"}
     assert len(target.easy_mesh_scatter_slots) == 1
+    assert project_objects_before_slot == {obj.name for obj in bpy.data.objects}
     assert len([item for item in target.modifiers if addon._is_scatter_node_group(item.node_group)]) == 1
 
     assert bpy.ops.easy_scatter.remove() == {"FINISHED"}
     assert addon._find_scatter_modifier(target) is None
     assert bpy.ops.easy_scatter.remove_slot() == {"FINISHED"}
 
-    for slot_source in (source, second_source):
-        assert bpy.ops.easy_scatter.add_slot() == {"FINISHED"}
+    for index, slot_source in enumerate((source, second_source)):
+        if index == 1:
+            assert bpy.ops.easy_scatter.add_slot() == {"FINISHED"}
         active_slot = addon._active_slot_settings(target)
         active_slot.target_object = referenced_surface
         active_slot.source_type = "OBJECT"
@@ -654,7 +675,7 @@ def main():
     finally:
         addon._ensure_node_group = original_ensure_node_group
     assert addon._find_scatter_modifier(failure_target) is None
-    assert "synthetic graph failure" in failure_target.easy_mesh_scatter.sync_error
+    assert "synthetic graph failure" in addon._active_slot_settings(failure_target).sync_error
 
     addon.unregister()
     assert not hasattr(bpy.types.Object, "easy_mesh_scatter")

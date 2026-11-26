@@ -12,7 +12,7 @@ from bpy.types import Operator, Panel, PropertyGroup, UIList
 MODIFIER_NAME = "eka-particleScatter"
 NODE_GROUP_NAME = "eka-particleScatter"
 NODE_GROUP_TAG = "easy_mesh_scatter_node_group"
-NODE_GROUP_VERSION = 6
+NODE_GROUP_VERSION = 10
 GENERATED_ATTRIBUTE_NAME = "eka-particleScatter-generated"
 DEFAULT_MASK_NAME = "Scatter Mask"
 PREVIEW_ATTRIBUTE_NAME = "eka-particleScatter-density-preview"
@@ -650,8 +650,26 @@ def _build_node_group(node_group):
     delete_extra_points = _new_node(nodes, "GeometryNodeDeleteGeometry", "Limit Scatter Points", (700, 0))
     delete_extra_points.domain = "POINT"
     delete_extra_points.mode = "ALL"
+    limit_order = _new_node(nodes, "FunctionNodeRandomValue", "Random Limit Order", (180, -1100))
+    limit_order.data_type = "FLOAT"
+    links.new(
+        _active_socket(group_input.outputs, "Seed"),
+        _active_socket(limit_order.inputs, "Seed"),
+    )
+    shuffle_points = _new_node(
+        nodes, "GeometryNodeSortElements", "Sample Across All Faces", (440, -1100)
+    )
+    shuffle_points.domain = "POINT"
     links.new(
         _active_socket(set_position.outputs, "Geometry"),
+        _active_socket(shuffle_points.inputs, "Geometry"),
+    )
+    links.new(
+        _active_socket(limit_order.outputs, "Value"),
+        _active_socket(shuffle_points.inputs, "Sort Weight"),
+    )
+    links.new(
+        _active_socket(shuffle_points.outputs, "Geometry"),
         _active_socket(delete_extra_points.inputs, "Geometry"),
     )
     links.new(
@@ -737,6 +755,13 @@ def _build_node_group(node_group):
         nodes, "GeometryNodeScaleInstances", "Source Size in World Space", (1100, 600)
     )
     _active_socket(source_size.inputs, "Local Space").default_value = False
+    instance_position = _new_node(
+        nodes, "GeometryNodeInputPosition", "Preserve Surface Position", (880, 1000)
+    )
+    links.new(
+        _active_socket(instance_position.outputs, "Position"),
+        _active_socket(source_size.inputs, "Center"),
+    )
     links.new(
         _active_socket(rotate_instances.outputs, "Instances"),
         _active_socket(source_size.inputs, "Instances"),
@@ -1378,6 +1403,41 @@ def _copy_slot_settings(source, destination):
         setattr(destination, property_name, getattr(source, property_name))
 
 
+def _ensure_first_slot(target):
+    slots = target.easy_mesh_scatter_slots
+    if len(slots) > 0:
+        first_slot = slots[0]
+        legacy_modifier = _find_scatter_modifier(target)
+        if legacy_modifier is not None:
+            if _find_scatter_modifier(target, first_slot) is None:
+                _copy_slot_settings(target.easy_mesh_scatter, first_slot)
+            first_slot.modifier_name = legacy_modifier.name
+            if not legacy_modifier.get("easy_mesh_scatter_slot"):
+                legacy_modifier["easy_mesh_scatter_slot"] = first_slot.slot_id
+        if first_slot.modifier_name == "" or (
+            legacy_modifier is not None and _find_scatter_modifier(target, first_slot) is None
+        ):
+            legacy_settings = target.easy_mesh_scatter
+            if legacy_settings.source_object is not None:
+                first_slot.source_type = legacy_settings.source_type
+                first_slot.source_object = legacy_settings.source_object
+                first_slot.source_collection = legacy_settings.source_collection
+            if legacy_settings.target_object is not None:
+                first_slot.target_object = legacy_settings.target_object
+        return slots[max(0, min(target.easy_mesh_scatter_active_slot, len(slots) - 1))]
+
+    legacy_modifier = _find_scatter_modifier(target)
+    first_slot = slots.add()
+    first_slot.slot_id = uuid.uuid4().hex
+    first_slot.name = "Scatter Slot 1"
+    first_slot.modifier_name = legacy_modifier.name if legacy_modifier is not None else ""
+    _copy_slot_settings(target.easy_mesh_scatter, first_slot)
+    if legacy_modifier is not None:
+        legacy_modifier["easy_mesh_scatter_slot"] = first_slot.slot_id
+    target.easy_mesh_scatter_active_slot = 0
+    return first_slot
+
+
 def _source_is_valid(target, settings):
     scatter_surface = settings.target_object or target
     if settings.source_type == "OBJECT":
@@ -1459,6 +1519,7 @@ class EASYSCATTER_OT_add_slot(Operator):
 
     def execute(self, context):
         target = context.object
+        project_object_names = {obj.name for obj in bpy.data.objects}
         legacy_modifier = _find_scatter_modifier(target)
         if legacy_modifier is not None:
             existing_slot = target.easy_mesh_scatter_slots.add()
@@ -1474,6 +1535,17 @@ class EASYSCATTER_OT_add_slot(Operator):
         slot.name = f"Scatter Slot {len(target.easy_mesh_scatter_slots)}"
         _copy_slot_settings(source, slot)
         target.easy_mesh_scatter_active_slot = len(target.easy_mesh_scatter_slots) - 1
+        result = bpy.ops.easy_scatter.add_or_update()
+        if {obj.name for obj in bpy.data.objects} != project_object_names:
+            raise RuntimeError("Scatter slot creation changed project objects")
+        if "FINISHED" not in result:
+            _sync_host_surface(target)
+            target.update_tag()
+            self.report(
+                {"WARNING"},
+                "Scatter slot added; choose a source object or collection",
+            )
+            return {"FINISHED"}
         self.report({"INFO"}, "Scatter slot added")
         return {"FINISHED"}
 
@@ -1486,19 +1558,27 @@ class EASYSCATTER_OT_remove_slot(Operator):
 
     def execute(self, context):
         target = context.object
+        project_object_names = {obj.name for obj in bpy.data.objects}
         slots = target.easy_mesh_scatter_slots
         if len(slots) == 0:
-            self.report({"WARNING"}, "There are no scatter slots")
-            return {"CANCELLED"}
+            _ensure_first_slot(target)
+            slots = target.easy_mesh_scatter_slots
         index = max(0, min(target.easy_mesh_scatter_active_slot, len(slots) - 1))
         slot = slots[index]
         modifier = _find_scatter_modifier(target, slot)
         if modifier is not None:
             target.modifiers.remove(modifier)
-        slots.remove(index)
-        target.easy_mesh_scatter_active_slot = max(0, min(index, len(slots) - 1))
+        if len(slots) == 1:
+            slot.name = "Scatter Slot 1"
+            slot.modifier_name = ""
+            target.easy_mesh_scatter_active_slot = 0
+        else:
+            slots.remove(index)
+            target.easy_mesh_scatter_active_slot = max(0, min(index, len(slots) - 1))
         _sync_host_surface(target)
         target.update_tag()
+        if {obj.name for obj in bpy.data.objects} != project_object_names:
+            raise RuntimeError("Scatter slot removal changed project objects")
         self.report({"INFO"}, "Scatter slot removed")
         return {"FINISHED"}
 
@@ -1515,7 +1595,20 @@ class EASYSCATTER_OT_add_or_update(Operator):
 
     def execute(self, context):
         target = context.object
+        project_object_names = {obj.name for obj in bpy.data.objects}
+        _ensure_first_slot(target)
         settings = _active_slot_settings(target)
+        slot = settings if hasattr(settings, "slot_id") else None
+        if slot is not None:
+            modifier = _find_scatter_modifier(target, slot)
+            if modifier is None:
+                legacy = target.easy_mesh_scatter
+                if settings.source_type == "OBJECT" and settings.source_object is None and legacy.source_object is not None:
+                    settings.source_type = legacy.source_type
+                    settings.source_object = legacy.source_object
+                    settings.source_collection = legacy.source_collection
+                if settings.target_object is None and legacy.target_object is not None:
+                    settings.target_object = legacy.target_object
         valid, message = _source_is_valid(target, settings)
         if not valid:
             self.report({"ERROR"}, message)
@@ -1560,6 +1653,8 @@ class EASYSCATTER_OT_add_or_update(Operator):
             return {"CANCELLED"}
 
         self.report({"INFO"}, "eka-particleScatter is ready")
+        if {obj.name for obj in bpy.data.objects} != project_object_names:
+            raise RuntimeError("Scatter setup changed project objects")
         return {"FINISHED"}
 
 
@@ -1710,6 +1805,8 @@ class EASYSCATTER_OT_assign_mask_weight(Operator):
         host = getattr(settings, "mask_editor_host", None)
         if host is not None:
             settings = _active_slot_settings(host)
+        elif len(target.easy_mesh_scatter_slots) > 0:
+            settings = _active_slot_settings(target)
         vertex_group = _ensure_mask(target, settings)
 
         edit_mesh = bmesh.from_edit_mesh(target.data)
@@ -1761,6 +1858,7 @@ class EASYSCATTER_PT_main(Panel):
         layout.use_property_decorate = False
 
         target = context.object
+        _ensure_first_slot(target)
         slots = target.easy_mesh_scatter_slots
         slot_box = layout.box()
         slot_header = slot_box.row(align=True)
@@ -1876,7 +1974,18 @@ class EASYSCATTER_PT_main(Panel):
         scale_box.label(text="Random Scale", icon="FULLSCREEN_ENTER")
         scale_box.prop(settings, "scale_min")
         scale_box.prop(settings, "scale_max")
-        scale_box.label(text="1 = source size | 2 = double | 0.5 = half", icon="INFO")
+        if settings.source_type == "OBJECT" and settings.source_object is not None:
+            size = settings.source_object.dimensions
+            scale_box.label(
+                text=(
+                    "1 = source dimensions "
+                    f"({size.x:.2f} x {size.y:.2f} x {size.z:.2f} m)"
+                ),
+                icon="INFO",
+            )
+        else:
+            scale_box.label(text="1 = each source object size | 2 = double | 0.5 = half", icon="INFO")
+        scale_box.label(text="Minimum and maximum are multipliers of the source scale", icon="NONE")
 
         rotation_box = layout.box()
         rotation_box.label(text="Local Random Rotation", icon="ORIENTATION_GIMBAL")
@@ -2012,12 +2121,18 @@ def _depsgraph_reference_changed(_scene, _depsgraph):
     _refresh_reference_ui()
     for target in _scene.objects:
         if target.type == "MESH":
+            _ensure_first_slot(target)
             _sync_host_surface(target)
 
 
 @persistent
 def _file_reference_changed(_path):
     _refresh_reference_ui(force=True)
+    blend_data = _available_blend_data()
+    if blend_data is not None:
+        for target in blend_data.objects:
+            if target.type == "MESH":
+                _ensure_first_slot(target)
 
 
 def register():
@@ -2032,6 +2147,11 @@ def register():
         min=0,
     )
     _reference_counts = _current_reference_counts()
+    blend_data = _available_blend_data()
+    if blend_data is not None:
+        for target in blend_data.objects:
+            if target.type == "MESH":
+                _ensure_first_slot(target)
     if _depsgraph_reference_changed not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(_depsgraph_reference_changed)
     for handler_list in (bpy.app.handlers.load_post, bpy.app.handlers.save_post):

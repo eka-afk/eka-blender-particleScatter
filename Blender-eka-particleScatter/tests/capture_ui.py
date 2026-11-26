@@ -52,9 +52,10 @@ def load_addon():
 
         addon.EASYSCATTER_UL_slots.draw_item = checked_draw_item
     addon.register()
+    return addon
 
 
-def create_demo_scene():
+def create_demo_scene(addon):
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.object.delete(use_global=False)
 
@@ -93,7 +94,8 @@ def create_demo_scene():
         settings.preview_mask = True
     bpy.ops.easy_scatter.add_or_update()
 
-    mask = target.vertex_groups.get(settings.mask_name)
+    settings = addon._active_slot_settings(target)
+    mask = addon._ensure_mask(target, settings)
     if CAPTURE_EDIT_MASK:
         for vertex in target.data.vertices:
             weight = max(0.0, min(1.0, (vertex.co.x + 4.0) / 8.0))
@@ -193,10 +195,23 @@ def capture():
 
 
 def main():
-    load_addon()
-    target = create_demo_scene()
-    prepare_viewport(target)
-    bpy.app.timers.register(dismiss_splash, first_interval=0.75)
+    addon = load_addon()
+    target = create_demo_scene(addon)
+    _window, area = prepare_viewport(target)
+    for region in area.regions:
+        if region.type == "UI":
+            region.tag_redraw()
+    bpy.context.window_manager.windows[0].cursor_warp(
+        area.x + area.width - 20,
+        area.y + area.height - 20,
+    )
+    SCREENSHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    assert not DRAW_ERRORS, DRAW_ERRORS
+    result = bpy.ops.screen.screenshot(
+        filepath=str(SCREENSHOT_PATH),
+        check_existing=False,
+    )
+    print(f"UI_CAPTURE_RESULT={result} PATH={SCREENSHOT_PATH}")
 
 
 main()

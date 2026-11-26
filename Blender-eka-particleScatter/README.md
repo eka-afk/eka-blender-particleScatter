@@ -29,7 +29,7 @@ eka-particleScatter is a Blender 4.2+ add-on for scattering an object, or random
 
 ## Install
 
-1. Use `dist/eka-particleScatter-1.5.2.zip`.
+1. Use `dist/eka-particleScatter-1.5.7.zip`.
 2. In Blender, open **Edit > Preferences > Add-ons**.
 3. Open the menu and choose **Install from Disk**, then select the ZIP.
 4. Enable **eka-particleScatter** if Blender does not enable it automatically.
@@ -73,6 +73,32 @@ whose normals are no steeper than the configured upward angle, and **Limit
 Point Count**, which prevents dense settings from producing more than the
 chosen maximum. The estimate above Advanced is an unmasked upper bound based on
 target area and density.
+
+### Full-surface coverage
+
+Scatter uses every mesh face by default, including vertical faces and the
+underside of closed objects. Disable **Limit by Slope** and **Use Density Mask**
+for unrestricted coverage. A circle must be filled (Edit Mode: select its rim
+and press `F`); an edge-only circle has no surface to scatter on.
+
+Version 1.5.3 fixes scatter positions collapsing toward the origin on scaled
+hosts. Point limits now take a seeded random subset across all faces instead
+of keeping only the first mesh region. Existing slots need **Upgrade Scatter**
+after installing the update. Density and spacing still use the host's local
+mesh units; raise density if a heavily scaled surface looks sparse.
+
+### Scatter slots
+
+Scatter slots never create, delete, rename, replace, or unlink objects from the
+scene. They only add or remove their own Geometry Nodes modifiers on the
+selected scatter host. Source objects and collections remain ordinary Blender
+objects and collections, and can be used independently outside the scatter.
+
+**Add Slot** immediately creates an independent scatter modifier and copies
+the current slot settings. Choose a different object or collection, density,
+seed, mask, scale, and rotation for it, then update the slot. Each slot can be
+selected independently, removed with the trash button, hidden in the viewport,
+or hidden from final renders. Slots remain independent on save and reload.
 
 ## Source Size
 
