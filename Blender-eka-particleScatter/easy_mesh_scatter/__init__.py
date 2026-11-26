@@ -6,13 +6,14 @@ import bpy
 from bpy.app.handlers import persistent
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty
 from bpy.props import CollectionProperty, IntProperty, PointerProperty, StringProperty
-from bpy.types import Operator, Panel, PropertyGroup
+from bpy.types import Operator, Panel, PropertyGroup, UIList
 
 
 MODIFIER_NAME = "eka-particleScatter"
 NODE_GROUP_NAME = "eka-particleScatter"
 NODE_GROUP_TAG = "easy_mesh_scatter_node_group"
-NODE_GROUP_VERSION = 4
+NODE_GROUP_VERSION = 6
+GENERATED_ATTRIBUTE_NAME = "eka-particleScatter-generated"
 DEFAULT_MASK_NAME = "Scatter Mask"
 PREVIEW_ATTRIBUTE_NAME = "eka-particleScatter-density-preview"
 PREVIEW_MATERIAL_NAME = "eka-particleScatter Density Preview"
@@ -98,6 +99,7 @@ def _build_node_group(node_group):
 
     _new_interface_socket(node_group, "Geometry", "INPUT", "NodeSocketGeometry")
     _new_interface_socket(node_group, "Geometry", "OUTPUT", "NodeSocketGeometry")
+    _new_interface_socket(node_group, "Scatter Slot ID", "INPUT", "NodeSocketString", default="")
     _new_interface_socket(node_group, "Target Object", "INPUT", "NodeSocketObject")
     _new_interface_socket(node_group, "Use Target Object", "INPUT", "NodeSocketBool", default=False)
     _new_interface_socket(
@@ -251,6 +253,8 @@ def _build_node_group(node_group):
         description="Maximum number of scatter points kept after distribution",
     )
     _new_interface_socket(node_group, "Keep Surface", "INPUT", "NodeSocketBool", default=True)
+    _new_interface_socket(node_group, "Keep Host Surface", "INPUT", "NodeSocketBool", default=True)
+    _new_interface_socket(node_group, "Keep Host Surface Render", "INPUT", "NodeSocketBool", default=True)
     _new_interface_socket(node_group, "Realize Instances", "INPUT", "NodeSocketBool", default=False)
 
     nodes = node_group.nodes
@@ -259,6 +263,25 @@ def _build_node_group(node_group):
     group_input = _new_node(nodes, "NodeGroupInput", "Scatter Controls", (-1100, 120))
     group_output = _new_node(nodes, "NodeGroupOutput", "Scatter Output", (1180, 120))
     group_output.is_active_output = True
+
+    components = _new_node(nodes, "GeometryNodeSeparateComponents", "Incoming Components", (-1640, 240))
+    links.new(
+        _active_socket(group_input.outputs, "Geometry"),
+        _active_socket(components.inputs, "Geometry"),
+    )
+    generated = _new_node(nodes, "GeometryNodeInputNamedAttribute", "Previous Scatter Tag", (-1640, -80))
+    generated.data_type = "BOOLEAN"
+    _active_socket(generated.inputs, "Name").default_value = GENERATED_ATTRIBUTE_NAME
+    separate = _new_node(nodes, "GeometryNodeSeparateGeometry", "Host and Previous Scatter", (-1380, 240))
+    separate.domain = "POINT"
+    links.new(
+        _active_socket(components.outputs, "Mesh"),
+        _active_socket(separate.inputs, "Geometry"),
+    )
+    links.new(
+        _active_socket(generated.outputs, "Attribute"),
+        _active_socket(separate.inputs, "Selection"),
+    )
 
     target_info = _new_node(nodes, "GeometryNodeObjectInfo", "Target Surface", (-1100, 300))
     if hasattr(target_info, "transform_space"):
@@ -276,7 +299,7 @@ def _build_node_group(node_group):
         _active_socket(target_switch.inputs, "Switch"),
     )
     links.new(
-        _active_socket(group_input.outputs, "Geometry"),
+        _active_socket(separate.outputs, "Inverted"),
         _active_socket(target_switch.inputs, "False"),
     )
     links.new(
@@ -293,6 +316,16 @@ def _build_node_group(node_group):
     )
     _active_socket(object_info.inputs, "As Instance").default_value = True
 
+    object_scale = _new_node(nodes, "GeometryNodeScaleInstances", "Source Object Scale", (-880, 520))
+    links.new(
+        _active_socket(object_info.outputs, "Geometry"),
+        _active_socket(object_scale.inputs, "Instances"),
+    )
+    links.new(
+        _active_socket(object_info.outputs, "Scale"),
+        _active_socket(object_scale.inputs, "Scale"),
+    )
+
     collection_info = _new_node(nodes, "GeometryNodeCollectionInfo", "Collection Source", (-1100, 760))
     if hasattr(collection_info, "transform_space"):
         collection_info.transform_space = "ORIGINAL"
@@ -301,7 +334,48 @@ def _build_node_group(node_group):
         _active_socket(collection_info.inputs, "Collection"),
     )
     _active_socket(collection_info.inputs, "Separate Children").default_value = True
-    _active_socket(collection_info.inputs, "Reset Children").default_value = True
+    _active_socket(collection_info.inputs, "Reset Children").default_value = False
+
+    child_position = _new_node(nodes, "GeometryNodeInputPosition", "Child Position", (-1500, 980))
+    negate_position = _new_node(nodes, "ShaderNodeVectorMath", "Reset Child Position", (-1300, 980))
+    negate_position.operation = "SCALE"
+    _active_socket(negate_position.inputs, "Scale").default_value = -1.0
+    links.new(
+        _active_socket(child_position.outputs, "Position"),
+        _active_socket(negate_position.inputs, "Vector"),
+    )
+    centered_children = _new_node(
+        nodes, "GeometryNodeTranslateInstances", "Center Collection Children", (-880, 980)
+    )
+    _active_socket(centered_children.inputs, "Local Space").default_value = False
+    links.new(
+        _active_socket(collection_info.outputs, "Instances"),
+        _active_socket(centered_children.inputs, "Instances"),
+    )
+    links.new(
+        _active_socket(negate_position.outputs, "Vector"),
+        _active_socket(centered_children.inputs, "Translation"),
+    )
+    child_rotation = _new_node(
+        nodes, "GeometryNodeInputInstanceRotation", "Child Rotation", (-1500, 1200)
+    )
+    invert_rotation = _new_node(nodes, "FunctionNodeInvertRotation", "Reset Child Rotation", (-1300, 1200))
+    links.new(
+        _active_socket(child_rotation.outputs, "Rotation"),
+        _active_socket(invert_rotation.inputs, "Rotation"),
+    )
+    scaled_children = _new_node(
+        nodes, "GeometryNodeRotateInstances", "Keep Collection Child Scale", (-660, 980)
+    )
+    _active_socket(scaled_children.inputs, "Local Space").default_value = False
+    links.new(
+        _active_socket(centered_children.outputs, "Instances"),
+        _active_socket(scaled_children.inputs, "Instances"),
+    )
+    links.new(
+        _active_socket(invert_rotation.outputs, "Rotation"),
+        _active_socket(scaled_children.inputs, "Rotation"),
+    )
 
     source_switch = _new_node(nodes, "GeometryNodeSwitch", "Choose Source", (-700, 600))
     source_switch.input_type = "GEOMETRY"
@@ -310,11 +384,11 @@ def _build_node_group(node_group):
         _active_socket(source_switch.inputs, "Switch"),
     )
     links.new(
-        _active_socket(object_info.outputs, "Geometry"),
+        _active_socket(object_scale.outputs, "Instances"),
         _active_socket(source_switch.inputs, "False"),
     )
     links.new(
-        _active_socket(collection_info.outputs, "Instances"),
+        _active_socket(scaled_children.outputs, "Instances"),
         _active_socket(source_switch.inputs, "True"),
     )
 
@@ -648,9 +722,33 @@ def _build_node_group(node_group):
     )
     _active_socket(rotate_instances.inputs, "Local Space").default_value = True
 
-    realize = _new_node(nodes, "GeometryNodeRealizeInstances", "Optional Realize", (700, 20))
+    self_object = _new_node(nodes, "GeometryNodeSelfObject", "Scatter Host", (440, 800))
+    host_info = _new_node(nodes, "GeometryNodeObjectInfo", "Host Transform", (660, 800))
+    host_info.transform_space = "ORIGINAL"
+    links.new(
+        _active_socket(self_object.outputs, "Self Object"),
+        _active_socket(host_info.inputs, "Object"),
+    )
+    inverse_host_scale = _new_node(nodes, "ShaderNodeVectorMath", "Cancel Host Scale", (880, 800))
+    inverse_host_scale.operation = "DIVIDE"
+    inverse_host_scale.inputs[0].default_value = (1.0, 1.0, 1.0)
+    links.new(_active_socket(host_info.outputs, "Scale"), inverse_host_scale.inputs[1])
+    source_size = _new_node(
+        nodes, "GeometryNodeScaleInstances", "Source Size in World Space", (1100, 600)
+    )
+    _active_socket(source_size.inputs, "Local Space").default_value = False
     links.new(
         _active_socket(rotate_instances.outputs, "Instances"),
+        _active_socket(source_size.inputs, "Instances"),
+    )
+    links.new(
+        _active_socket(inverse_host_scale.outputs, "Vector"),
+        _active_socket(source_size.inputs, "Scale"),
+    )
+
+    realize = _new_node(nodes, "GeometryNodeRealizeInstances", "Optional Realize", (700, 20))
+    links.new(
+        _active_socket(source_size.outputs, "Instances"),
         _active_socket(realize.inputs, "Geometry"),
     )
 
@@ -661,12 +759,23 @@ def _build_node_group(node_group):
         _active_socket(realize_switch.inputs, "Switch"),
     )
     links.new(
-        _active_socket(rotate_instances.outputs, "Instances"),
+        _active_socket(source_size.outputs, "Instances"),
         _active_socket(realize_switch.inputs, "False"),
     )
     links.new(
         _active_socket(realize.outputs, "Geometry"),
         _active_socket(realize_switch.inputs, "True"),
+    )
+
+    external_surface = _new_node(nodes, "GeometryNodeSwitch", "External Surface Copy", (440, -420))
+    external_surface.input_type = "GEOMETRY"
+    links.new(
+        _active_socket(group_input.outputs, "Use Target Object"),
+        _active_socket(external_surface.inputs, "Switch"),
+    )
+    links.new(
+        _active_socket(target_switch.outputs, "Output"),
+        _active_socket(external_surface.inputs, "True"),
     )
 
     surface_switch = _new_node(nodes, "GeometryNodeSwitch", "Keep Target Surface", (700, -180))
@@ -676,7 +785,7 @@ def _build_node_group(node_group):
         _active_socket(surface_switch.inputs, "Switch"),
     )
     links.new(
-        _active_socket(target_switch.outputs, "Output"),
+        _active_socket(external_surface.outputs, "Output"),
         _active_socket(surface_switch.inputs, "True"),
     )
 
@@ -693,8 +802,53 @@ def _build_node_group(node_group):
         _active_socket(preview_switch.outputs, "Output"),
         _active_socket(join_geometry.inputs, "Geometry"),
     )
+    tag_generated = _new_node(nodes, "GeometryNodeStoreNamedAttribute", "Tag This Scatter", (1180, 20))
+    tag_generated.data_type = "BOOLEAN"
+    tag_generated.domain = "POINT"
+    _active_socket(tag_generated.inputs, "Name").default_value = GENERATED_ATTRIBUTE_NAME
+    _active_socket(tag_generated.inputs, "Value").default_value = True
     links.new(
         _active_socket(join_geometry.outputs, "Geometry"),
+        _active_socket(tag_generated.inputs, "Geometry"),
+    )
+
+    host_surface = _new_node(nodes, "GeometryNodeSwitch", "Keep Original Host", (1180, -240))
+    host_surface.input_type = "GEOMETRY"
+    host_visibility = _new_node(nodes, "GeometryNodeSwitch", "Host Viewport or Render", (920, -440))
+    host_visibility.input_type = "BOOLEAN"
+    links.new(
+        _active_socket(is_viewport.outputs, "Is Viewport"),
+        _active_socket(host_visibility.inputs, "Switch"),
+    )
+    links.new(
+        _active_socket(group_input.outputs, "Keep Host Surface Render"),
+        _active_socket(host_visibility.inputs, "False"),
+    )
+    links.new(
+        _active_socket(group_input.outputs, "Keep Host Surface"),
+        _active_socket(host_visibility.inputs, "True"),
+    )
+    links.new(
+        _active_socket(host_visibility.outputs, "Output"),
+        _active_socket(host_surface.inputs, "Switch"),
+    )
+    links.new(
+        _active_socket(separate.outputs, "Inverted"),
+        _active_socket(host_surface.inputs, "True"),
+    )
+    combined_output = _new_node(nodes, "GeometryNodeJoinGeometry", "All Scatter Slots", (1440, 120))
+    for socket in (
+        _active_socket(tag_generated.outputs, "Geometry"),
+        _active_socket(host_surface.outputs, "Output"),
+        _active_socket(separate.outputs, "Selection"),
+        _active_socket(components.outputs, "Instances"),
+        _active_socket(components.outputs, "Curve"),
+        _active_socket(components.outputs, "Point Cloud"),
+        _active_socket(components.outputs, "Volume"),
+    ):
+        links.new(socket, _active_socket(combined_output.inputs, "Geometry"))
+    links.new(
+        _active_socket(combined_output.outputs, "Geometry"),
         _active_socket(group_output.inputs, "Geometry"),
     )
 
@@ -765,6 +919,23 @@ def _is_scatter_node_group(node_group):
     )
 
 
+def _modifier_slot_id(target, modifier):
+    slot_id = modifier.get("easy_mesh_scatter_slot", "")
+    if not slot_id and modifier.node_group.get(NODE_GROUP_TAG) == NODE_GROUP_VERSION:
+        socket = _interface_input(modifier.node_group, "Scatter Slot ID")
+        if getattr(modifier, "properties", None) is not None:
+            slot_id = getattr(modifier.properties.inputs, socket.identifier).value
+        else:
+            slot_id = modifier.get(socket.identifier, "")
+    if not slot_id:
+        slot_id = next(
+            (slot.slot_id for slot in target.easy_mesh_scatter_slots
+             if slot.modifier_name == modifier.name),
+            "",
+        )
+    return slot_id
+
+
 def _find_scatter_modifier(target, slot=None):
     if target is None:
         return None
@@ -773,7 +944,7 @@ def _find_scatter_modifier(target, slot=None):
             modifier.type == "NODES"
             and _is_scatter_node_group(modifier.node_group)
         ):
-            modifier_slot_id = modifier.get("easy_mesh_scatter_slot", "")
+            modifier_slot_id = _modifier_slot_id(target, modifier)
             if slot is None:
                 if not modifier_slot_id:
                     return modifier
@@ -793,9 +964,14 @@ def _set_modifier_input(modifier, name, value):
     socket = _interface_input(modifier.node_group, name)
     if getattr(modifier, "properties", None) is not None:
         input_wrapper = getattr(modifier.properties.inputs, socket.identifier)
+        if input_wrapper.value == value:
+            return False
         input_wrapper.value = value
     else:
+        if socket.identifier in modifier and modifier[socket.identifier] == value:
+            return False
         modifier[socket.identifier] = value
+    return True
 
 
 def _mesh_surface_area(target):
@@ -841,6 +1017,7 @@ def _sync_modifier(target, settings=None):
     )
 
     values = {
+        "Scatter Slot ID": slot.slot_id if slot is not None else "",
         "Target Object": settings.target_object,
         "Use Target Object": settings.target_object is not None,
         "Density Preview Material": (
@@ -873,8 +1050,44 @@ def _sync_modifier(target, settings=None):
     }
     for name, value in values.items():
         _set_modifier_input(modifier, name, value)
+    _sync_host_surface(target)
     target.update_tag()
     return ""
+
+
+def _sync_host_surface(target):
+    setups = []
+    for modifier in target.modifiers:
+        if modifier.type != "NODES" or not _is_scatter_node_group(modifier.node_group):
+            continue
+        slot_id = _modifier_slot_id(target, modifier)
+        settings = (
+            next((slot for slot in target.easy_mesh_scatter_slots if slot.slot_id == slot_id), None)
+            if slot_id else target.easy_mesh_scatter
+        )
+        if settings is not None:
+            setups.append((modifier, settings))
+    changed = False
+    for input_name, visibility in (
+        ("Keep Host Surface", "show_viewport"),
+        ("Keep Host Surface Render", "show_render"),
+    ):
+        keep_host = any(
+            getattr(modifier, visibility)
+            and settings.target_object is None and settings.keep_surface
+            for modifier, settings in setups
+        )
+        for index, (modifier, _) in enumerate(setups):
+            if modifier.node_group.get(NODE_GROUP_TAG) != NODE_GROUP_VERSION:
+                continue
+            # Keep the host mesh until every enabled self-targeting slot has sampled it.
+            needed_later = any(
+                getattr(later_modifier, visibility) and settings.target_object is None
+                for later_modifier, settings in setups[index + 1:]
+            )
+            changed |= _set_modifier_input(modifier, input_name, keep_host or needed_later)
+    if changed:
+        target.update_tag()
 
 
 def _settings_changed(settings, _context):
@@ -1017,7 +1230,7 @@ class EASYSCATTER_PG_settings(PropertyGroup):
     )
     scale_min: FloatProperty(
         name="Minimum",
-        description="Smallest uniform instance scale",
+        description="Smallest size multiplier relative to the source object: 1 keeps its size, 2 doubles it",
         default=0.8,
         min=0.001,
         soft_max=10.0,
@@ -1025,7 +1238,7 @@ class EASYSCATTER_PG_settings(PropertyGroup):
     )
     scale_max: FloatProperty(
         name="Maximum",
-        description="Largest uniform instance scale",
+        description="Largest size multiplier relative to the source object: 1 keeps its size, 0.5 halves it",
         default=1.2,
         min=0.001,
         soft_max=10.0,
@@ -1128,7 +1341,6 @@ def _active_slot_settings(target):
     if len(slots) == 0:
         return target.easy_mesh_scatter
     index = max(0, min(target.easy_mesh_scatter_active_slot, len(slots) - 1))
-    target.easy_mesh_scatter_active_slot = index
     return slots[index]
 
 
@@ -1163,10 +1375,7 @@ _SLOT_COPY_PROPERTIES = (
 
 def _copy_slot_settings(source, destination):
     for property_name in _SLOT_COPY_PROPERTIES:
-        try:
-            setattr(destination, property_name, getattr(source, property_name))
-        except (AttributeError, KeyError, TypeError, ValueError):
-            pass
+        setattr(destination, property_name, getattr(source, property_name))
 
 
 def _source_is_valid(target, settings):
@@ -1250,15 +1459,19 @@ class EASYSCATTER_OT_add_slot(Operator):
 
     def execute(self, context):
         target = context.object
+        legacy_modifier = _find_scatter_modifier(target)
+        if legacy_modifier is not None:
+            existing_slot = target.easy_mesh_scatter_slots.add()
+            existing_slot.slot_id = uuid.uuid4().hex
+            existing_slot.modifier_name = legacy_modifier.name
+            existing_slot.name = f"Scatter Slot {len(target.easy_mesh_scatter_slots)}"
+            _copy_slot_settings(target.easy_mesh_scatter, existing_slot)
+            legacy_modifier["easy_mesh_scatter_slot"] = existing_slot.slot_id
+        source = _active_slot_settings(target)
         slot = target.easy_mesh_scatter_slots.add()
         slot.slot_id = uuid.uuid4().hex
         slot.modifier_name = f"{MODIFIER_NAME}.{len(target.easy_mesh_scatter_slots):03d}"
         slot.name = f"Scatter Slot {len(target.easy_mesh_scatter_slots)}"
-        source = (
-            target.easy_mesh_scatter_slots[target.easy_mesh_scatter_active_slot]
-            if len(target.easy_mesh_scatter_slots) > 1
-            else target.easy_mesh_scatter
-        )
         _copy_slot_settings(source, slot)
         target.easy_mesh_scatter_active_slot = len(target.easy_mesh_scatter_slots) - 1
         self.report({"INFO"}, "Scatter slot added")
@@ -1277,13 +1490,15 @@ class EASYSCATTER_OT_remove_slot(Operator):
         if len(slots) == 0:
             self.report({"WARNING"}, "There are no scatter slots")
             return {"CANCELLED"}
-        index = target.easy_mesh_scatter_active_slot
+        index = max(0, min(target.easy_mesh_scatter_active_slot, len(slots) - 1))
         slot = slots[index]
         modifier = _find_scatter_modifier(target, slot)
         if modifier is not None:
             target.modifiers.remove(modifier)
         slots.remove(index)
         target.easy_mesh_scatter_active_slot = max(0, min(index, len(slots) - 1))
+        _sync_host_surface(target)
+        target.update_tag()
         self.report({"INFO"}, "Scatter slot removed")
         return {"FINISHED"}
 
@@ -1331,8 +1546,10 @@ class EASYSCATTER_OT_add_or_update(Operator):
             modifier.node_group = node_group
             if slot is not None:
                 modifier["easy_mesh_scatter_slot"] = slot.slot_id
-            modifier.show_viewport = True
-            modifier.show_render = True
+                slot.modifier_name = modifier.name
+            if created_modifier:
+                modifier.show_viewport = True
+                modifier.show_render = True
             modifier.show_in_editmode = True
             settings.sync_error = _sync_modifier(target, settings)
         except (KeyError, RuntimeError, TypeError, ValueError) as error:
@@ -1355,6 +1572,8 @@ class EASYSCATTER_OT_remove(Operator):
     @classmethod
     def poll(cls, context):
         target = context.object
+        if target is None or target.type != "MESH":
+            return False
         settings = _active_slot_settings(target)
         slot = settings if hasattr(settings, "slot_id") else None
         return _find_scatter_modifier(target, slot) is not None
@@ -1365,6 +1584,8 @@ class EASYSCATTER_OT_remove(Operator):
         slot = settings if hasattr(settings, "slot_id") else None
         modifier = _find_scatter_modifier(target, slot)
         context.object.modifiers.remove(modifier)
+        _sync_host_surface(target)
+        target.update_tag()
         settings.sync_error = ""
         self.report({"INFO"}, "Scatter modifier removed")
         return {"FINISHED"}
@@ -1511,6 +1732,18 @@ class EASYSCATTER_OT_assign_mask_weight(Operator):
         return {"FINISHED"}
 
 
+class EASYSCATTER_UL_slots(UIList):
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        row = layout.row(align=True)
+        row.prop(item, "name", text="", emboss=False, icon="PARTICLES")
+        modifier = _find_scatter_modifier(data, item)
+        if modifier is not None:
+            row.prop(modifier, "show_viewport", text="", icon="RESTRICT_VIEW_OFF", emboss=False)
+            row.prop(modifier, "show_render", text="", icon="RESTRICT_RENDER_OFF", emboss=False)
+        else:
+            row.label(text="Not added", icon="INFO")
+
+
 class EASYSCATTER_PT_main(Panel):
     bl_label = "eka-particleScatter"
     bl_idname = "EASYSCATTER_PT_main"
@@ -1535,10 +1768,9 @@ class EASYSCATTER_PT_main(Panel):
         slot_header.operator("easy_scatter.add_slot", text="", icon="ADD")
         if len(slots):
             slot_row = slot_box.row(align=True)
-            slot_row.prop(target, "easy_mesh_scatter_active_slot", text="")
             slot_row.operator("easy_scatter.remove_slot", text="", icon="TRASH")
             slot_box.template_list(
-                "UI_UL_list",
+                "EASYSCATTER_UL_slots",
                 "easy_mesh_scatter_slots",
                 target,
                 "easy_mesh_scatter_slots",
@@ -1547,7 +1779,6 @@ class EASYSCATTER_PT_main(Panel):
                 rows=3,
             )
             active_index = max(0, min(target.easy_mesh_scatter_active_slot, len(slots) - 1))
-            slots[active_index].name = slots[active_index].name or f"Scatter Slot {active_index + 1}"
             slot_box.prop(slots[active_index], "name", text="Name")
         settings = _active_slot_settings(target)
         slot = settings if hasattr(settings, "slot_id") else None
@@ -1645,6 +1876,7 @@ class EASYSCATTER_PT_main(Panel):
         scale_box.label(text="Random Scale", icon="FULLSCREEN_ENTER")
         scale_box.prop(settings, "scale_min")
         scale_box.prop(settings, "scale_max")
+        scale_box.label(text="1 = source size | 2 = double | 0.5 = half", icon="INFO")
 
         rotation_box = layout.box()
         rotation_box.label(text="Local Random Rotation", icon="ORIENTATION_GIMBAL")
@@ -1730,6 +1962,7 @@ class EASYSCATTER_PT_main(Panel):
 
 
 CLASSES = (
+    EASYSCATTER_UL_slots,
     EASYSCATTER_PG_settings,
     EASYSCATTER_PG_slot,
     EASYSCATTER_OT_add_slot,
@@ -1777,6 +2010,9 @@ def _refresh_reference_ui(force=False):
 @persistent
 def _depsgraph_reference_changed(_scene, _depsgraph):
     _refresh_reference_ui()
+    for target in _scene.objects:
+        if target.type == "MESH":
+            _sync_host_surface(target)
 
 
 @persistent

@@ -29,7 +29,7 @@ eka-particleScatter is a Blender 4.2+ add-on for scattering an object, or random
 
 ## Install
 
-1. Use `dist/eka-particleScatter-1.5.0.zip`.
+1. Use `Blender-eka-particleScatter/dist/eka-particleScatter-1.5.2.zip`.
 2. In Blender, open **Edit > Preferences > Add-ons**.
 3. Open the menu and choose **Install from Disk**, then select the ZIP.
 4. Enable **eka-particleScatter** if Blender does not enable it automatically.
@@ -43,6 +43,18 @@ eka-particleScatter is a Blender 4.2+ add-on for scattering an object, or random
 5. Pick one source object or a source collection.
 6. Set density, seed, scale, and rotation ranges.
 7. Click **Add Scatter**. Later changes update the selected slot immediately.
+
+Select a slot in the list to edit its settings, then click **Add Scatter** for
+each new slot. All enabled slots scatter together; changing or removing one
+does not replace the others, even with **Keep Surface** disabled or **Realize
+Instances** enabled. Adding a slot to an existing single-scatter setup puts the
+original setup in **Scatter Slot 1** so it remains selectable.
+Each added slot has its own viewport and render toggles directly in the slot
+list. Updating or upgrading a scatter preserves these visibility settings.
+Slot settings and modifier bindings survive saving and reopening a `.blend`
+file, including renamed scatter modifiers.
+After updating the add-on, select each existing slot and click **Upgrade
+Scatter** if shown to rebuild its older node graph.
 
 The target object is referenced in the node graph without changing its mesh. If
 the target is different from the modifier object, selecting it automatically
@@ -61,6 +73,19 @@ whose normals are no steeper than the configured upward angle, and **Limit
 Point Count**, which prevents dense settings from producing more than the
 chosen maximum. The estimate above Advanced is an unmasked upper bound based on
 target area and density.
+
+## Source Size
+
+**Random Scale** uses each source object's existing size, including unapplied
+object scale, as the reference: **1** keeps that size, **2** doubles it, and
+**0.5** halves it. Set Minimum and Maximum to the same value for a fixed size,
+or use different values for random sizes within the range. Scaling the scatter
+host does not multiply the source size again.
+
+For collections, each child's own size is the reference. Child locations and
+rotations are reset for placement, but their scales are preserved. Size changes
+scale all axes uniformly; **Surface Offset** separately moves the scatter along
+the surface normal and accepts negative values for inward placement.
 
 ## Density Mask
 
@@ -92,4 +117,4 @@ half density, and red is full density.
 - **Realize Instances** can use substantial memory on dense scatters; keep it disabled unless real geometry is required.
 - The add-on does not change the scene's render engine, color management, lighting, or output settings.
 - Put source objects in a hidden collection if they should not appear separately in the final render.
-- Place each source object's origin where it should touch the surface and apply its scale for predictable sizing.
+- Place each source object's origin where it should touch the surface. Applying its scale is not required for source-relative sizing.

@@ -9,12 +9,16 @@ from mathutils import Quaternion
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ADDON_PATH = PROJECT_ROOT / "easy_mesh_scatter" / "__init__.py"
 CAPTURE_EDIT_MASK = "--edit-mask" in sys.argv
+CAPTURE_SLOTS = "--slots" in sys.argv
+DRAW_ERRORS = []
 SCREENSHOT_NAME = (
     "eka-particleScatter-density-mask.png"
     if CAPTURE_EDIT_MASK
     else "eka-particleScatter-ui.png"
 )
 SCREENSHOT_PATH = PROJECT_ROOT / "docs" / SCREENSHOT_NAME
+if "--output" in sys.argv:
+    SCREENSHOT_PATH = Path(sys.argv[sys.argv.index("--output") + 1])
 
 
 def load_addon():
@@ -26,6 +30,27 @@ def load_addon():
     addon = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = addon
     spec.loader.exec_module(addon)
+    if CAPTURE_SLOTS:
+        original_draw = addon.EASYSCATTER_PT_main.draw
+
+        def checked_draw(self, context):
+            try:
+                original_draw(self, context)
+            except Exception as error:
+                DRAW_ERRORS.append(str(error))
+                raise
+
+        addon.EASYSCATTER_PT_main.draw = checked_draw
+        original_draw_item = addon.EASYSCATTER_UL_slots.draw_item
+
+        def checked_draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+            try:
+                original_draw_item(self, context, layout, data, item, icon, active_data, active_propname, index)
+            except Exception as error:
+                DRAW_ERRORS.append(str(error))
+                raise
+
+        addon.EASYSCATTER_UL_slots.draw_item = checked_draw_item
     addon.register()
 
 
@@ -80,6 +105,12 @@ def create_demo_scene():
         mask.add(range(len(target.data.vertices)), 1.0, "REPLACE")
     source.hide_set(True)
     target.update_tag()
+    if CAPTURE_SLOTS:
+        bpy.ops.easy_scatter.add_slot()
+        slot = target.easy_mesh_scatter_slots[target.easy_mesh_scatter_active_slot]
+        slot.name = "Second Source"
+        slot.density = 3.0
+        bpy.ops.easy_scatter.add_or_update()
     return target
 
 
@@ -154,6 +185,7 @@ def capture():
     print(f"UI_ACTIVE_CATEGORY={sidebar.active_panel_category}")
     assert sidebar.active_panel_category == "eka-particleScatter"
     bpy.ops.wm.redraw_timer(type="DRAW_WIN_SWAP", iterations=3)
+    assert not DRAW_ERRORS, DRAW_ERRORS
     result = bpy.ops.screen.screenshot(filepath=str(SCREENSHOT_PATH), check_existing=False)
     print(f"UI_CAPTURE_RESULT={result} PATH={SCREENSHOT_PATH}")
     bpy.ops.wm.quit_blender()

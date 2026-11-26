@@ -2,6 +2,7 @@ import importlib.util
 import math
 from pathlib import Path
 import sys
+import tempfile
 
 import bpy
 
@@ -58,6 +59,132 @@ def evaluated_minimum_z(target):
         return min(vertex.co.z for vertex in evaluated_mesh.vertices)
     finally:
         evaluated.to_mesh_clear()
+
+
+def evaluated_instance_count(target):
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    depsgraph.update()
+    return sum(
+        1 for instance in depsgraph.object_instances
+        if instance.is_instance and instance.parent.original == target
+    )
+
+
+def evaluated_height(target):
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    depsgraph.update()
+    evaluated = target.evaluated_get(depsgraph)
+    mesh = evaluated.to_mesh(preserve_all_data_layers=True, depsgraph=depsgraph)
+    try:
+        heights = [(target.matrix_world @ vertex.co).z for vertex in mesh.vertices]
+        return max(heights) - min(heights)
+    finally:
+        evaluated.to_mesh_clear()
+
+
+def render_source_pixels():
+    with tempfile.TemporaryDirectory(prefix="eka-scatter-render-") as directory:
+        bpy.context.scene.render.filepath = str(Path(directory) / "render.png")
+        bpy.ops.render.render(write_still=True)
+        image = bpy.data.images.load(bpy.context.scene.render.filepath)
+        try:
+            pixels = list(image.pixels)
+            red = sum(pixels[i] > 0.5 and pixels[i + 1] < 0.1 for i in range(0, len(pixels), 4))
+            green = sum(pixels[i + 1] > 0.5 and pixels[i] < 0.1 for i in range(0, len(pixels), 4))
+            return red, green
+        finally:
+            bpy.data.images.remove(image)
+
+
+def check_slot_persistence(addon, target, source, second_source):
+    names = (target.name, source.name, second_source.name)
+    first_modifier = addon._find_scatter_modifier(target, target.easy_mesh_scatter_slots[0])
+    first_modifier.show_viewport = False
+    first_modifier.show_render = False
+    first_modifier.name = "Renamed First Slot"
+    target.easy_mesh_scatter_active_slot = 1
+    with tempfile.TemporaryDirectory(prefix="eka-scatter-save-") as directory:
+        filepath = str(Path(directory) / "slots.blend")
+        bpy.ops.wm.save_as_mainfile(filepath=filepath)
+        bpy.ops.wm.open_mainfile(filepath=filepath)
+    target, source, second_source = (bpy.data.objects[name] for name in names)
+    assert target.easy_mesh_scatter_active_slot == 1
+    first_slot, second_slot = target.easy_mesh_scatter_slots
+    assert first_slot.source_object == source
+    assert second_slot.source_object == second_source
+    assert first_slot.target_object != second_slot.target_object
+    first_modifier = addon._find_scatter_modifier(target, first_slot)
+    second_modifier = addon._find_scatter_modifier(target, second_slot)
+    assert first_modifier is not None and second_modifier is not None, (
+        [slot.slot_id for slot in target.easy_mesh_scatter_slots],
+        [(modifier.name, modifier.get("easy_mesh_scatter_slot"), modifier.node_group.get(addon.NODE_GROUP_TAG))
+         for modifier in target.modifiers],
+    )
+    assert not first_modifier.show_viewport and not first_modifier.show_render
+    assert second_modifier.show_viewport and second_modifier.show_render
+    first_modifier.show_viewport = True
+    first_modifier.show_render = True
+    print("SLOT_SAVE_RELOAD_TEST_PASS")
+    return target, source, second_source
+
+
+def check_slot_rendering(addon, target, source, second_source, first_slot, second_slot):
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.cycles.samples = 1
+    scene.render.resolution_x = 128
+    scene.render.resolution_y = 96
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.view_settings.view_transform = "Standard"
+    scene.world = None
+    camera_data = bpy.data.cameras.new("Slot Test Camera")
+    camera = bpy.data.objects.new("Slot Test Camera", camera_data)
+    scene.collection.objects.link(camera)
+    camera.location = (0.0, -20.0, 3.0)
+    camera.rotation_euler = (math.pi / 2.0, 0.0, 0.0)
+    camera_data.type = "ORTHO"
+    camera_data.ortho_scale = 14.0
+    scene.camera = camera
+    for obj, color in ((source, (1.0, 0.0, 0.0, 1.0)), (second_source, (0.0, 1.0, 0.0, 1.0))):
+        material = bpy.data.materials.new(f"{obj.name} Render Test")
+        material.use_nodes = True
+        nodes = material.node_tree.nodes
+        nodes.clear()
+        emission = nodes.new("ShaderNodeEmission")
+        emission.inputs["Color"].default_value = color
+        output = nodes.new("ShaderNodeOutputMaterial")
+        material.node_tree.links.new(emission.outputs[0], output.inputs["Surface"])
+        obj.data.materials.clear()
+        obj.data.materials.append(material)
+        obj.scale = (10.0, 1.0, 1.0)
+        obj.hide_render = True
+    for slot in (first_slot, second_slot):
+        slot.rotation_min = (0.0, 0.0, 0.0)
+        slot.rotation_max = (0.0, 0.0, 0.0)
+        slot.scale_min = 1.0
+        slot.scale_max = 1.0
+        slot.viewport_percentage = 0.0
+        slot.realize_instances = False
+    first_modifier = addon._find_scatter_modifier(target, first_slot)
+    second_modifier = addon._find_scatter_modifier(target, second_slot)
+    assert evaluated_instance_count(target) == 0
+    for engine in ("CYCLES", "BLENDER_EEVEE_NEXT"):
+        scene.render.engine = engine
+        both = render_source_pixels()
+        assert both[0] > 0 and both[1] > 0, (engine, both)
+        first_modifier.show_render = False
+        second_only = render_source_pixels()
+        assert second_only[0] == 0 and second_only[1] > 0, (engine, second_only)
+        first_modifier.show_render = True
+        second_modifier.show_render = False
+        first_only = render_source_pixels()
+        assert first_only[0] > 0 and first_only[1] == 0, (engine, first_only)
+        second_modifier.show_render = True
+        print(f"SLOT_RENDER_TEST_PASS engine={engine} both={both} first={first_only} second={second_only}")
+    for slot in (first_slot, second_slot):
+        slot.viewport_percentage = 100.0
 
 
 def main():
@@ -209,6 +336,8 @@ def main():
     settings.keep_surface = False
     settings.surface_offset = 1.0
     assert evaluated_minimum_z(target) > 0.75
+    settings.surface_offset = -1.0
+    assert evaluated_minimum_z(target) < -0.75
     settings.surface_offset = 0.0
     settings.keep_surface = True
 
@@ -329,7 +458,11 @@ def main():
     assert modifier_input(addon, modifier, "Instance Collection") == source_collection
 
     assert bpy.ops.easy_scatter.add_slot() == {"FINISHED"}
-    assert len(target.easy_mesh_scatter_slots) == 1
+    assert len(target.easy_mesh_scatter_slots) == 2
+    migrated_slot = target.easy_mesh_scatter_slots[0]
+    assert addon._find_scatter_modifier(target, migrated_slot) == modifier
+    assert migrated_slot.source_collection == source_collection
+    assert addon._find_scatter_modifier(target) is None
     slot = addon._active_slot_settings(target)
     slot.name = "Secondary Scatter"
     slot.source_type = "OBJECT"
@@ -342,11 +475,158 @@ def main():
     assert modifier_input(addon, slot_modifier, "Density") == 25.0
     assert modifier_input(addon, slot_modifier, "Instance Object") == source
     assert bpy.ops.easy_scatter.remove_slot() == {"FINISHED"}
-    assert len(target.easy_mesh_scatter_slots) == 0
+    assert len(target.easy_mesh_scatter_slots) == 1
     assert len([item for item in target.modifiers if addon._is_scatter_node_group(item.node_group)]) == 1
 
     assert bpy.ops.easy_scatter.remove() == {"FINISHED"}
     assert addon._find_scatter_modifier(target) is None
+    assert bpy.ops.easy_scatter.remove_slot() == {"FINISHED"}
+
+    for slot_source in (source, second_source):
+        assert bpy.ops.easy_scatter.add_slot() == {"FINISHED"}
+        active_slot = addon._active_slot_settings(target)
+        active_slot.target_object = referenced_surface
+        active_slot.source_type = "OBJECT"
+        active_slot.source_object = slot_source
+        active_slot.use_mask = False
+        active_slot.preview_mask = False
+        active_slot.density = 50.0
+        active_slot.use_point_limit = True
+        active_slot.point_limit = 7
+        active_slot.realize_instances = True
+        active_slot.keep_surface = False
+        assert bpy.ops.easy_scatter.add_or_update() == {"FINISHED"}
+
+    first_slot, second_slot = target.easy_mesh_scatter_slots
+    first_modifier = addon._find_scatter_modifier(target, first_slot)
+    second_modifier = addon._find_scatter_modifier(target, second_slot)
+    assert first_modifier != second_modifier
+    other_surface = create_mesh_object(
+        "Second Slot Surface",
+        ((-1.0, -1.0, 0.0), (1.0, -1.0, 0.0), (1.0, 1.0, 0.0), (-1.0, 1.0, 0.0)),
+        ((0, 1, 2, 3),),
+        scene_collection,
+    )
+    other_surface.location = (-5.0, 0.0, 3.0)
+    second_slot.target_object = other_surface
+    assert modifier_input(addon, first_modifier, "Instance Object") == source
+    assert modifier_input(addon, second_modifier, "Instance Object") == second_source
+    assert modifier_input(addon, first_modifier, "Target Object") == referenced_surface
+    assert modifier_input(addon, second_modifier, "Target Object") == other_surface
+    assert evaluated_vertex_count(target) == 42
+    target.easy_mesh_scatter_active_slot = 0
+    first_slot.density = 0.0
+    assert evaluated_vertex_count(target) == 21
+    assert modifier_input(addon, second_modifier, "Density") == 50.0
+    first_slot.density = 50.0
+    target.easy_mesh_scatter_active_slot = 1
+    second_slot.density = 0.0
+    assert evaluated_vertex_count(target) == 21
+    second_slot.density = 50.0
+
+    # Sampling the host must ignore earlier realized scatter geometry.
+    first_slot.target_object = None
+    second_slot.target_object = None
+    first_slot.use_point_limit = False
+    second_slot.use_point_limit = False
+    first_slot.density = 10.0
+    second_slot.density = 10.0
+    both_count = evaluated_vertex_count(target)
+    first_slot.density = 0.0
+    second_only_count = evaluated_vertex_count(target)
+    first_slot.density = 10.0
+    second_slot.density = 0.0
+    first_only_count = evaluated_vertex_count(target)
+    second_slot.density = 10.0
+    assert both_count == first_only_count + second_only_count
+    assert first_only_count > 0 and second_only_count > 0
+    first_slot.keep_surface = True
+    assert evaluated_vertex_count(target) == both_count + 4
+    first_slot.keep_surface = False
+    first_slot.use_point_limit = True
+    second_slot.use_point_limit = True
+    first_slot.density = 50.0
+    second_slot.density = 50.0
+    assert evaluated_vertex_count(target) == 42
+
+    second_modifier.show_viewport = False
+    assert evaluated_vertex_count(target) == 21
+    second_modifier.show_viewport = True
+    first_modifier.show_viewport = False
+    assert evaluated_vertex_count(target) == 21
+    first_modifier.show_viewport = True
+    assert evaluated_vertex_count(target) == 42
+
+    first_slot.target_object = referenced_surface
+    second_slot.density = 0.0
+    first_slot.rotation_min = (0.0, 0.0, 0.0)
+    first_slot.rotation_max = (0.0, 0.0, 0.0)
+    source.scale = (1.0, 1.0, 3.0)
+    for multiplier in (1.0, 2.0, 0.5):
+        first_slot.scale_min = multiplier
+        first_slot.scale_max = multiplier
+        height = evaluated_height(target)
+        assert abs(height - 1.5 * multiplier) < 1e-5, (multiplier, height)
+    target.scale = (2.0, 1.0, 3.0)
+    height = evaluated_height(target)
+    assert abs(height - 0.75) < 1e-5, ("scaled host", height)
+    target.scale = (1.0, 1.0, 1.0)
+    source.scale = (1.0, 1.0, 1.0)
+    second_source.scale = (1.0, 1.0, 2.0)
+    second_source.location = (10.0, 2.0, 7.0)
+    second_source.rotation_euler = (0.4, 0.2, 0.6)
+    first_slot.source_type = "COLLECTION"
+    first_slot.source_collection = source_collection
+    for multiplier in (1.0, 2.0, 0.5):
+        first_slot.scale_min = multiplier
+        first_slot.scale_max = multiplier
+        height = evaluated_height(target)
+        assert abs(height - 0.7 * multiplier) < 1e-5, ("collection", multiplier, height)
+    second_source.scale = (1.0, 1.0, 1.0)
+    second_source.location = (0.0, 0.0, 0.0)
+    second_source.rotation_euler = (0.0, 0.0, 0.0)
+    first_slot.source_type = "OBJECT"
+    first_slot.target_object = None
+    first_slot.scale_min = 0.6
+    first_slot.scale_max = 1.4
+    second_slot.density = 50.0
+
+    target.easy_mesh_scatter_active_slot = 0
+    first_modifier.show_viewport = False
+    first_modifier.show_render = False
+    assert bpy.ops.easy_scatter.add_or_update() == {"FINISHED"}
+    assert not first_modifier.show_viewport and not first_modifier.show_render
+    assert second_modifier.show_viewport and second_modifier.show_render
+    first_modifier.show_viewport = True
+    first_modifier.show_render = True
+    target.easy_mesh_scatter_active_slot = 1
+
+    first_slot.realize_instances = False
+    second_slot.realize_instances = False
+    assert evaluated_instance_count(target) == 14
+    second_modifier.show_viewport = False
+    assert evaluated_instance_count(target) == 7
+    assert evaluated_vertex_count(target) == 0
+    second_modifier.show_viewport = True
+    assert evaluated_instance_count(target) == 14
+    first_slot.density = 0.0
+    assert evaluated_instance_count(target) == 7
+    first_slot.density = 50.0
+    second_slot.density = 0.0
+    assert evaluated_instance_count(target) == 7
+    second_slot.density = 50.0
+    first_slot.target_object = referenced_surface
+    second_slot.target_object = other_surface
+    target, source, second_source = check_slot_persistence(addon, target, source, second_source)
+    scene_collection = bpy.context.scene.collection
+    first_slot, second_slot = target.easy_mesh_scatter_slots
+    check_slot_rendering(addon, target, source, second_source, first_slot, second_slot)
+    first_slot.realize_instances = True
+    second_slot.realize_instances = True
+    assert bpy.ops.easy_scatter.remove_slot() == {"FINISHED"}
+    assert evaluated_vertex_count(target) == 21
+    assert bpy.ops.easy_scatter.remove_slot() == {"FINISHED"}
+    assert evaluated_vertex_count(target) == 4
 
     failure_target = create_mesh_object(
         "Failure Target",
